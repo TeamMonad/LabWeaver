@@ -19,9 +19,60 @@ action through :func:`headscale_backup`, because it depends on the VPN
 namespace and PVC that action owns.
 """
 import base64
+import re
 import secrets
 
 from cluster_site import BACKUP_STORE
+
+
+def test_session(prefix, *, create=False):
+    """Mint a 15-minute single-repository session in the short-lived init container.
+
+    Only a new per-volume backup can request writes. Restic can remove locks,
+    but cannot delete any snapshot, index or pack.
+    """
+    if not re.fullmatch(r'projects/[0-9a-f]{32}/[0-9a-f]{32}', prefix) and (prefix != 'headscale/test' or create):
+        raise ValueError('invalid test repository prefix')
+    return f'prefix = {prefix!r}\ncreate = {create!r}\n' + r'''
+import datetime, hashlib, hmac, http.client, json, os, shlex, ssl, sys, urllib.parse, xml.etree.ElementTree as ET
+sys.excepthook = lambda *args: print('STS exchange failed', file=sys.stderr)
+os.umask(0o077)
+host = 'minio.lw-test.svc'
+bucket = 'arn:aws:s3:::' + os.environ['BUCKET']
+objects = bucket + '/' + prefix + '/'
+actions = ['s3:GetObject']
+policy = {'Version':'2012-10-17','Statement':[
+ {'Effect':'Allow','Action':['s3:GetBucketLocation'],'Resource':[bucket]},
+ {'Effect':'Allow','Action':['s3:ListBucket'],'Resource':[bucket], 'Condition':{'StringLike':{'s3:prefix':[prefix+'/*']}}},
+ {'Effect':'Allow','Action':actions,'Resource':[objects + '*']}]}
+if create:
+    actions.extend(['s3:PutObject','s3:AbortMultipartUpload','s3:ListMultipartUploadParts'])
+    policy['Statement'].append({'Effect':'Allow','Action':['s3:DeleteObject'],'Resource':[objects+'locks/*']})
+body = urllib.parse.urlencode({'Action':'AssumeRole','Version':'2011-06-15','DurationSeconds':'900','Policy':json.dumps(policy)}).encode()
+now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+scope = now[:8] + '/us-east-1/sts/aws4_request'
+digest = hashlib.sha256(body).hexdigest()
+headers = {'content-type':'application/x-www-form-urlencoded','host':host+':9000','x-amz-content-sha256':digest,'x-amz-date':now}
+signed = ';'.join(headers)
+canonical = 'POST\n/\n\n' + ''.join(k+':'+v+'\n' for k,v in headers.items()) + '\n' + signed + '\n' + digest
+key = ('AWS4'+os.environ['SECRET']).encode()
+for part in scope.split('/'):
+    key = hmac.digest(key, part.encode(), 'sha256')
+signature = hmac.digest(key, ('AWS4-HMAC-SHA256\n' + now+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()).encode(), 'sha256').hex()
+headers['authorization'] = 'AWS4-HMAC-SHA256 Credential='+os.environ['ACCESS']+'/'+scope+', SignedHeaders='+signed+', Signature='+signature
+conn = http.client.HTTPSConnection(host,9000,timeout=15,context=ssl.create_default_context(cafile='/ca/ca.crt'))
+conn.request('POST','/',body,headers)
+response = conn.getresponse()
+if response.status!=200:
+    raise SystemExit('STS HTTP '+str(response.status))
+result = ET.fromstring(response.read(65536))
+with open('/session/env','x') as stream:
+    for var,field in [('AWS_ACCESS_KEY_ID','AccessKeyId'),('AWS_SECRET_ACCESS_KEY','SecretAccessKey'),('AWS_SESSION_TOKEN','SessionToken')]:
+        value = result.findtext('.//{*}'+field)
+        if not value: raise SystemExit('missing session attribute')
+        stream.write('export '+var+'='+shlex.quote(value)+'\n')
+'''
+
 
 RESTIC_SCRIPT = '\n'.join((
     'set -eu',

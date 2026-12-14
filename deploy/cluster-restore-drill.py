@@ -22,7 +22,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cluster_barman as barman  # noqa: E402
-from cluster_backup import HASH_FILE  # noqa: E402
+from cluster_backup import HASH_FILE, NFS_SHARE_PATH, test_session  # noqa: E402
 from cluster_site import BACKUP_STORE  # noqa: E402
 
 NS = 'lw-test'
@@ -191,7 +191,7 @@ class Drill:
                 self.platform()
             if self.args.scope in ('all', 'headscale'):
                 self.headscale(cron)
-            if self.args.project:
+            if self.args.resource:
                 self.volume()
 
     def primary(self, cluster):
@@ -323,7 +323,7 @@ COMMIT;
               'afterEventToArchiveSeconds': round((timestamp(incident) - timestamp(after['at'])).total_seconds(), 3),
               'rtoToVerifiedSeconds': round(time.monotonic() - started, 3)}, sort_keys=True))
 
-    def job(self, namespace, prefix, containers, volumes, init=None, selector=None):
+    def job(self, namespace, prefix, containers, volumes, init=None, selector=None, labels=None):
         name = prefix + '-' + self.id
         pod = {'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
                'securityContext': {'runAsUser': 0, 'runAsGroup': 0, 'seccompProfile': {'type': 'RuntimeDefault'}},
@@ -331,14 +331,14 @@ COMMIT;
         if selector:
             pod['nodeSelector'] = selector
         if init:
-            pod['initContainers'] = [init]
+            pod['initContainers'] = init
         if namespace == NS:
             pod['imagePullSecrets'] = [{'name': 'harbor-pull'}]
         if namespace.startswith(NS + '-p-'):
             pod.update({'runtimeClassName': 'labweaver-user', 'hostUsers': False, 'priorityClassName': 'lw-user'})
         uid = self.create({'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'namespace': namespace, 'name': name},
                            'spec': {'activeDeadlineSeconds': self.args.timeout, 'backoffLimit': 0, 'ttlSecondsAfterFinished': 3600,
-                                    'template': {'metadata': {'labels': {LABEL: self.id}}, 'spec': pod}}})
+                                    'template': {'metadata': {'labels': {LABEL: self.id, **(labels or {})}}, 'spec': pod}}})
         deadline = time.monotonic() + self.args.timeout + 30
         while True:
             obj = self.required('job', name, namespace)
@@ -346,7 +346,24 @@ COMMIT;
             status = obj.get('status', {})
             if status.get('succeeded'):
                 break
-            require(not status.get('failed') and time.monotonic() < deadline, 'restore Job failed or timed out: ' + name)
+            if status.get('failed') or time.monotonic() >= deadline:
+                pods = json.loads(self.kubectl('get', 'pods', '-n', namespace, '-l', 'job-name=' + name, '-o', 'json'))
+                failures = []
+                for item in pods['items']:
+                    pod_status = item.get('status', {})
+                    for state in pod_status.get('initContainerStatuses', []) + pod_status.get('containerStatuses', []):
+                        reason = state['state'].get('waiting', {}).get('reason') or state['state'].get('terminated', {}).get('reason')
+                        if reason and reason != 'Completed':
+                            failures.append(state['name'] + ':' + reason)
+                            if reason == 'Error' and state['name'] in ('restic', 'session', 'verify'):
+                                logs = self.kubectl('logs', '-n', namespace, item['metadata']['name'],
+                                                    '-c', state['name'], '--tail=12').lower()
+                                failures.extend(code for code in ('access denied', 'forbidden', 'no space left', 'permission denied',
+                                                                   'sts http 403', 'sts http 400', 'marker hash mismatch',
+                                                                   'no such host', 'not found', 'timed out', 'certificate',
+                                                                   'already initialized', 'already exists', 'no matching snapshot',
+                                                                   'unknown flag', 'connection refused') if code.encode() in logs)
+                raise RuntimeError('restore Job failed or timed out: ' + name + ' ' + ', '.join(failures))
             time.sleep(3)
         logs = self.kubectl('logs', '-n', namespace, 'job/' + name, '-c', 'verify').splitlines()
         require(logs and logs[-1].startswith(b'LW_RESULT '), 'no verification output from ' + name)
@@ -365,75 +382,156 @@ COMMIT;
         return self.container('verify', self.python_image, ['python3', '-I', '-c', script],
                               [{'name': 'data', 'mountPath': path, 'readOnly': True}])
 
-    def restore_files(self, prefix, path, tag, verify, repository=None, selector=None):
-        namespace = NS if repository else BACKUP_NS
-        secret = 'lw-restic-recovery' if repository else 'lw-backup-restic'
-        volumes = [{'name': 'data', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]
-        mounts = [{'name': 'data', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}]
-        env = [{'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/cache'},
-               {'name': 'RESTIC_REPOSITORY', 'value': repository or 'local:/repo'},
-               {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': secret, 'key': 'password'}}}]
-        if repository:
-            env.extend([{'name': var, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': key}}}
-                        for var, key in [('AWS_ACCESS_KEY_ID', 'access-key'), ('AWS_SECRET_ACCESS_KEY', 'secret-key')]])
-            env += [{'name': 'SSL_CERT_FILE', 'value': '/ca/ca.crt'}, {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'}]
-            volumes.append({'name': 'ca', 'secret': {'secretName': secret, 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}})
-            mounts.append({'name': 'ca', 'mountPath': '/ca', 'readOnly': True})
-        else:
-            volumes.append({'name': 'repo', 'persistentVolumeClaim': {'claimName': 'backup-repo', 'readOnly': True}})
-            mounts.append({'name': 'repo', 'mountPath': '/repo', 'readOnly': True})
-        init = self.container('restic', self.lock['platform_container_images']['restic'],
-                              ['restic', 'restore', 'latest', '--no-lock', '--verify', '--quiet', '--target', '/restore',
-                               '--path', path, '--tag', tag], mounts, env)
-        return self.job(namespace, prefix, [self.verifier(verify)], volumes, init, selector)
+    def volume_claim(self, resource, uid, backing):
+        project = self.args.project
+        namespace = NS + '-p-' + project.hex
+        labels = {'labweaver.io/stage': 'test', 'labweaver.io/project-id': str(project)}
+        require(labels.items() <= self.required('namespace', namespace, None)['metadata']['labels'].items(),
+                'project namespace ownership mismatch')
+        labels.update({'labweaver.io/resource-id': str(resource), 'labweaver.io/volume-backing': backing})
+        name = 'r-' + resource.hex
+        pvc = self.required('pvc', name, namespace)
+        storage = 'lw-rawfile' if backing == 'local' else 'lw-nfs-data'
+        require(labels.items() <= pvc['metadata']['labels'].items() and pvc['metadata']['uid'] == str(uid)
+                and pvc['status']['phase'] == 'Bound' and pvc['spec']['storageClassName'] == storage
+                and pvc['spec']['volumeName'] == 'pvc-' + str(uid), 'test Volume identity or binding mismatch')
+        pv = self.required('pv', pvc['spec']['volumeName'], None)
+        binding = pv['spec']['claimRef']
+        require(binding['namespace'] == namespace and binding['name'] == name and binding['uid'] == str(uid)
+                and pv['status']['phase'] == 'Bound' and pv['spec']['storageClassName'] == storage,
+                'PV is not bound to the selected test claim')
+        pods = json.loads(self.kubectl('get', 'pods', '-n', namespace, '-o', 'json'))['items']
+        require(not any(v.get('persistentVolumeClaim', {}).get('claimName') == name
+                        for p in pods if p['status']['phase'] not in ('Succeeded', 'Failed')
+                        for v in p['spec']['volumes']), 'test Volume still has consumers; quiesce it first')
+        return namespace, pvc, pv
 
     def platform(self):
-        repo = self.required('pvc', 'backup-repo', BACKUP_NS)
-        require(repo['status']['phase'] == 'Bound', 'backup repository is not bound')
+        # --path selects the snapshot, not the restored files. A root restore
+        # would cross tenancy boundaries. Derive the ONLY restore subtree from
+        # the CSI binding; never take an operator-provided filesystem path.
+        resource, uid = self.args.nfs_resource, self.args.nfs_claim_uid
+        namespace, pvc, pv = self.volume_claim(resource, uid, 'network')
         cron = self.required('cronjob', 'lw-backup-daily', BACKUP_NS)
-        selector = cron['spec']['jobTemplate']['spec']['template']['spec']['nodeSelector']
-        result = self.restore_files('lw-platform', '/nfs-data', 'scope=platform', tree_hash('/restore/nfs-data'), selector=selector)
-        require(result['files'] > 0, 'platform snapshot has no files')
-        print('platform restic verified ' + json.dumps(result))
+        template = cron['spec']['jobTemplate']['spec']['template']['spec']
+        share = next(v['nfs'] for v in template['volumes'] if v['name'] == 'nfs-data')
+        csi = pv['spec']['csi']
+        attrs = csi['volumeAttributes']
+        directory = 'pvc-' + str(uid)
+        require(share['readOnly'] and share['path'] == NFS_SHARE_PATH and csi['driver'] == 'nfs.csi.k8s.io'
+                and attrs['server'] == share['server'] and attrs['share'] == share['path']
+                and attrs['subdir'] == attrs['csi.storage.k8s.io/pv/name'] == directory
+                and attrs['csi.storage.k8s.io/pvc/name'] == pvc['metadata']['name']
+                and attrs['csi.storage.k8s.io/pvc/namespace'] == namespace
+                and csi['volumeHandle'] == '#'.join((share['server'], NFS_SHARE_PATH.lstrip('/'), directory, '', '')),
+                'refusing ambiguous NFS path or claim outside the test project')
+        require(self.required('pvc', 'backup-repo', BACKUP_NS)['status']['phase'] == 'Bound'
+                and not cron.get('status', {}).get('active'), 'platform repository not available for a read-only restore')
+        volumes = [{'name': 'repo', 'persistentVolumeClaim': {'claimName': 'backup-repo', 'readOnly': True}},
+                   {'name': 'data', 'emptyDir': {}}, {'name': 'tmp', 'emptyDir': {}}]
+        mounts = [{'name': 'repo', 'mountPath': '/repo', 'readOnly': True},
+                  {'name': 'data', 'mountPath': '/restore'}, {'name': 'tmp', 'mountPath': '/tmp'}]
+        env = [{'name': 'RESTIC_REPOSITORY', 'value': 'local:/repo'}, {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/cache'},
+               {'name': 'RESTIC_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'lw-backup-restic', 'key': 'password'}}}]
+        restore = self.container('restic', self.lock['platform_container_images']['restic'],
+                                 ['restic', 'restore', 'latest:/nfs-data/' + directory, '--no-lock', '--verify',
+                                  '--quiet', '--target', '/restore', '--path', '/nfs-data', '--tag', 'scope=platform'], mounts, env)
+        result = self.job(BACKUP_NS, 'lw-platform', [self.verifier(tree_hash('/restore'))], volumes,
+                          [restore], template['nodeSelector'])
+        self.volume_claim(resource, uid, 'network')
+        require(result['files'] > 0, 'test NFS Volume snapshot has no files')
+        print('test NFS claim uid=' + str(uid) + ' verified ' + json.dumps(result))
 
     def headscale(self, cron):
         from cluster_headscale_drill import HeadscaleDrill
         HeadscaleDrill(self, cron).run()
 
     def volume(self):
-        project, resource = self.args.project, self.args.resource
-        namespace = NS + '-p-' + project.hex
-        labels = {'labweaver.io/stage': 'test', 'labweaver.io/project-id': str(project)}
-        require(labels.items() <= self.required('namespace', namespace, None)['metadata']['labels'].items(),
-                'project namespace ownership mismatch')
-        labels['labweaver.io/resource-id'] = str(resource)
+        project, resource, uid = self.args.project, self.args.resource, self.args.claim_uid
+        namespace, pvc, pv = self.volume_claim(resource, uid, 'local')
+        require(pv['spec']['csi']['driver'] == 'rawfile.csi.openebs.io', 'unexpected local driver')
+        labels = {'labweaver.io/stage': 'test', 'labweaver.io/project-id': str(project),
+                  'labweaver.io/resource-id': str(resource), 'labweaver.io/backup': 'true'}
         cron = self.required('cronjob', 'backup-' + resource.hex[:8], namespace)
-        require(labels.items() <= cron['metadata']['labels'].items(), 'Volume backup ownership mismatch')
+        require(labels.items() <= cron['metadata']['labels'].items() and not cron.get('status', {}).get('active'),
+                'Volume backup active or ownership mismatch')
         pod = cron['spec']['jobTemplate']['spec']['template']['spec']
-        claim = next((v['persistentVolumeClaim'] for v in pod['volumes'] if v['name'] == 'data'), None)
-        require(claim and claim.get('readOnly'), 'backup is not a read-only Volume consumer')
-        pvc = self.required('pvc', claim['claimName'], namespace)
-        require(labels.items() <= pvc['metadata']['labels'].items() and pvc['status']['phase'] == 'Bound'
-                and pvc['metadata']['labels'].get('labweaver.io/volume-backing') == 'local', 'wrong Volume claim or backing')
-        source = self.job(namespace, 'lw-source', [self.verifier(tree_hash('/data'), '/data')],
-                          [{'name': 'data', 'persistentVolumeClaim': {'claimName': claim['claimName'], 'readOnly': True}}],
-                          selector=pod['nodeSelector'])
-        require(self.required('pvc', claim['claimName'], namespace)['metadata']['uid'] == pvc['metadata']['uid'],
-                'source Volume changed during verification')
-        restored = self.restore_files('lw-volume', '/data', 'resource=' + str(resource), tree_hash('/restore/data'),
-                                      repository=restic_repository('projects/' + project.hex + '/' + resource.hex))
-        require(source['files'] > 0 and source == restored, 'empty or mismatching Volume; quiesce before backup and comparison')
-        print('Volume restic verified ' + json.dumps(restored))
+        prefix = 'projects/' + project.hex + '/' + resource.hex
+        repository = restic_repository(prefix)
+        claim = next(v['persistentVolumeClaim'] for v in pod['volumes'] if v['name'] == 'data')
+        require(claim.get('readOnly') and claim['claimName'] == pvc['metadata']['name']
+                and pod['nodeSelector']['kubernetes.io/hostname'] == pvc['metadata']['annotations']['volume.kubernetes.io/selected-node']
+                and any(e['name'] == 'RESTIC_REPOSITORY' and e.get('value') == repository
+                        for e in pod['containers'][0]['env']), 'wrong backup claim, placement, or repository')
+        if self.args.capture:
+            require(pvc['metadata']['labels'].get('labweaver.io/owner-id') == str(project)
+                    and pvc['metadata']['labels'].get('labweaver.io/owner-service') == 'project'
+                    and not cron.get('status', {}).get('lastScheduleTime'),
+                    'one-off capture requires a new project-owned test Volume')
+        source = self.job(namespace, 'lw-source', [self.verifier(tree_hash('/data', self.args.marker_sha256), '/data')],
+                          [{'name': 'data', 'persistentVolumeClaim': claim}], selector=pod['nodeSelector'])
+        require(source['files'] > 0, 'empty test Volume')
+        self.volume_claim(resource, uid, 'local')
+        if self.args.capture:
+            self.local_restic(namespace, prefix, labels, pod['nodeSelector'], claim)
+            self.volume_claim(resource, uid, 'local')
+        restored = self.local_restic(namespace, prefix, labels, pod['nodeSelector'], None)
+        self.volume_claim(resource, uid, 'local')
+        require(source == restored, 'restored Volume does not match the quiescent source')
+        print('test Volume PVC uid=' + str(uid) + ' PV uid=' + pv['metadata']['uid'] + ' verified ' + json.dumps(restored))
+
+    def local_restic(self, namespace, prefix, labels, selector, claim):
+        # Each operation gets a separate in-memory session. Only the capture
+        # Job sees the source PVC. Restore has no write or delete permission.
+        capture = claim is not None
+        ref = lambda key: {'secretKeyRef': {'name': 'lw-backup-restic', 'key': key}}
+        volumes = [{'name': 'session', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}},
+                   {'name': 'tmp', 'emptyDir': {}}, {'name': 'ca', 'configMap': {'name': 'lw-backup-ca'}},
+                   {'name': 'data', **({'persistentVolumeClaim': claim} if capture else {'emptyDir': {}})}]
+        session = self.container('session', self.python_image,
+                                 ['python3', '-I', '-c', test_session(prefix, create=capture)],
+                                 mounts=[{'name': 'session', 'mountPath': '/session'},
+                                         {'name': 'ca', 'mountPath': '/ca', 'readOnly': True}],
+                                 env=[{'name': 'BUCKET', 'value': BACKUP_STORE['bucket']},
+                                      {'name': 'ACCESS', 'valueFrom': ref('access-key')},
+                                      {'name': 'SECRET', 'valueFrom': ref('secret-key')}])
+        mounts = [{'name': 'session', 'mountPath': '/session', 'readOnly': True}, {'name': 'tmp', 'mountPath': '/tmp'},
+                  {'name': 'ca', 'mountPath': '/ca', 'readOnly': True},
+                  {'name': 'data', 'mountPath': '/data' if capture else '/restore', 'readOnly': capture}]
+        env = [{'name': 'RESTIC_REPOSITORY', 'value': restic_repository(prefix)},
+               {'name': 'RESTIC_PASSWORD', 'valueFrom': ref('password')}, {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'},
+               {'name': 'SSL_CERT_FILE', 'value': '/ca/ca.crt'}, {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/cache'}]
+        filters = ['--host', str(self.args.project), '--tag', 'resource=' + str(self.args.resource)]
+        image = self.lock['platform_container_images']['restic']
+        if capture:
+            # init is create-only: a pre-existing repository is never modified.
+            command = 'set -eu; . /session/env; restic init --quiet; restic backup /data --json \"$@\" > /tmp/report'
+            backup = self.container('restic', image, ['sh', '-ec', command, 'capture', *filters], mounts, env)
+            report = self.container('verify', self.python_image, ['python3', '-I', '-c',
+                'import json; report=json.loads(open(\"/tmp/report\").read().splitlines()[-1]); '
+                'print(\"LW_RESULT \" + json.dumps({\"snapshot\":report[\"snapshot_id\"]}))'],
+                [{'name': 'tmp', 'mountPath': '/tmp', 'readOnly': True}])
+            result = self.job(namespace, 'lw-capture', [report], volumes, [session, backup], selector, labels)
+            require(re.fullmatch('[a-f0-9]{64}', result['snapshot']), 'missing captured snapshot ID')
+            print('encrypted local snapshot=' + result['snapshot'], flush=True)
+            self.snapshot = result['snapshot']
+            return
+        target = self.snapshot if self.args.capture else 'latest'
+        restore = self.container('restic', image, ['sh', '-ec', '. /session/env; exec restic restore \"$@\"',
+                                  'restore', target, '--no-lock', '--verify', '--quiet', '--target', '/restore',
+                                  '--path', '/data', *filters], mounts, env)
+        return self.job(namespace, 'lw-volume', [self.verifier(tree_hash('/restore/data', self.args.marker_sha256))],
+                        volumes, [session, restore], selector, labels)
 
 
 def restic_repository(path):
     return 's3:https://minio.' + NS + '.svc:9000/' + BACKUP_STORE['bucket'] + '/' + path
 
 
-def tree_hash(path):
+def tree_hash(path, expected=None):
     # NUL-delimited names handle whitespace/newlines. Do not follow symlinks
     # into the verifier's filesystem, or open sockets/FIFOs as regular files.
-    return HASH_FILE + 'root = ' + repr(path) + '\n' + r'''
+    return HASH_FILE + 'root = ' + repr(path) + '\nexpected = ' + repr(expected) + '\n' + r'''
 import json, os, stat
 h = hashlib.sha256()
 result = {'files': 0, 'bytes': 0}
@@ -448,7 +546,10 @@ def visit(path):
         elif stat.S_ISLNK(info.st_mode):
             h.update(b'l' + os.fsencode(os.readlink(item)) + b'\0')
         elif stat.S_ISREG(info.st_mode):
-            h.update(b'f' + file_digest(item).digest())
+            digest = file_digest(item)
+            h.update(b'f' + digest.digest())
+            if expected and path == root and name == 'lw-restore-marker.txt':
+                result['markerSha256'] = digest.hexdigest()
             result['files'] += 1
             result['bytes'] += info.st_size
         else:
@@ -456,6 +557,8 @@ def visit(path):
 if not stat.S_ISDIR(os.lstat(root).st_mode):
     raise RuntimeError('missing restored tree')
 visit(root)
+if expected and result.get('markerSha256') != expected:
+    raise RuntimeError('test marker hash mismatch')
 result['manifest'] = h.hexdigest()
 print('LW_RESULT ' + json.dumps(result))
 '''
@@ -465,10 +568,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage', required=True, choices=['test'])
     parser.add_argument('--scope', choices=['all', 'database', 'platform', 'headscale', 'volume'], default='all',
-                        help='all and volume require --project and --resource for a quiescent test Volume')
+                        help='volume and platform require an explicit quiescent test claim; all requires both')
     parser.add_argument('--kubeconfig')
     parser.add_argument('--project', type=uuid.UUID)
     parser.add_argument('--resource', type=uuid.UUID)
+    parser.add_argument('--claim-uid', type=uuid.UUID, help='observed local claim UID')
+    parser.add_argument('--nfs-resource', type=uuid.UUID)
+    parser.add_argument('--nfs-claim-uid', type=uuid.UUID, help='observed network claim UID')
+    parser.add_argument('--marker-sha256', help='expected SHA-256 of /data/lw-restore-marker.txt')
+    parser.add_argument('--capture', action='store_true', help='initialize a NEW local test repo and take one backup, no prune')
     parser.add_argument('--marker-kind', help='require this audit kind on both sides (e.g. auth.login for two real test logins)')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per marker, WAL, recovery or Job')
     args = parser.parse_args()
@@ -476,8 +584,16 @@ def main():
         parser.error('--timeout must be positive')
     if args.marker_kind is not None and not re.fullmatch('[a-z][a-z0-9_.]{0,63}', args.marker_kind):
         parser.error('invalid audit event kind')
-    if (args.scope in ('volume', 'all')) != bool(args.project and args.resource) or bool(args.project) != bool(args.resource):
-        parser.error('all and volume require --project and --resource; omit both for other scopes')
+    local = args.scope in ('volume', 'all')
+    nfs = args.scope in ('platform', 'all')
+    if bool(args.project) != (local or nfs) or bool(args.resource) != local or bool(args.claim_uid) != local:
+        parser.error('volume requires --project --resource --claim-uid; platform requires --project')
+    if bool(args.nfs_resource) != nfs or bool(args.nfs_claim_uid) != nfs:
+        parser.error('platform and all require --nfs-resource and --nfs-claim-uid')
+    if args.marker_sha256 and (not local or not re.fullmatch('[0-9a-f]{64}', args.marker_sha256)):
+        parser.error('marker must be a SHA-256 digest for a local test Volume')
+    if args.capture and (args.scope != 'volume' or not args.marker_sha256):
+        parser.error('capture requires --scope volume and --marker-sha256')
     drill = Drill(args)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
