@@ -1,6 +1,6 @@
-import { computed, onScopeDispose, shallowRef } from 'vue'
+import { computed, inject, onScopeDispose, provide, shallowRef, watch, type InjectionKey } from 'vue'
 import { getLocalTimeZone, parseDateTime, toZoned } from '@internationalized/date'
-import { diagnosticFromError, type AsyncState } from '@/types/async'
+import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
 import { collectCursorPages, type CursorPageFetcher } from '@/utils/cursorPagination'
 
 /** A complete, cursor-checked collection. Never let a previous selection replace a newer one. */
@@ -8,7 +8,11 @@ export function useCollection<T>(fetch: CursorPageFetcher<T>, code: string, labe
   const state = shallowRef<AsyncState<T[]>>({ kind: 'idle' })
   const items = computed(() => state.value.kind === 'success' ? state.value.data : [])
   let generation = 0
-  onScopeDispose(() => { generation++; state.value = { kind: 'idle' } })
+  function reset() {
+    generation++
+    state.value = { kind: 'idle' }
+  }
+  onScopeDispose(reset)
   async function read(quiet: boolean) {
     const current = ++generation
     if (!quiet || state.value.kind !== 'success') state.value = { kind: 'loading', message: `加载${label}…` }
@@ -19,7 +23,22 @@ export function useCollection<T>(fetch: CursorPageFetcher<T>, code: string, labe
       if (current === generation) state.value = { kind: 'error', diagnostic: diagnosticFromError(error, code, `加载${label}失败。`) }
     }
   }
-  return { state, items, load: () => read(false), refresh: () => read(true) }
+  return { state, items, load: () => read(false), refresh: () => read(true), reset }
+}
+
+const accessDeniedKey: InjectionKey<(diagnostic: DiagnosticViewModel) => void> = Symbol('courseAccessDenied')
+export function provideCourseRecovery(recover: (diagnostic: DiagnosticViewModel) => void) {
+  provide(accessDeniedKey, recover)
+}
+
+/** A denied course action can mean the viewer has been reassigned. Never replay the mutation. */
+export function watchCourseDenial(...sources: (() => DiagnosticViewModel | null | undefined)[]) {
+  const recover = inject(accessDeniedKey, null)
+  if (!recover) return
+  watch(sources, diagnostics => {
+    const denial = diagnostics.find(d => d?.status === 403 || d?.status === 404)
+    if (denial) recover(denial)
+  })
 }
 
 export const localZone = getLocalTimeZone()

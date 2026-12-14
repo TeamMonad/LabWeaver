@@ -8,7 +8,7 @@
 
     <DiagnosticBanner v-if="actionDiagnostic && !regradeOpen" :diagnostic="actionDiagnostic" :severity="actionDiagnostic.severity" :retryable="false" />
 
-    <AsyncStateView :state="evaluationState" empty-text="评测不存在。" @retry="load">
+    <AsyncStateView :state="evaluationState" empty-text="评测不存在。" @retry="reload">
       <template #success="{ data: evaluation }">
         <div class="evaluation-detail">
           <section v-if="invalidEvidence" class="md-card lw-card evaluation-invalid" aria-labelledby="eval-invalid-title" data-testid="evaluation-invalid">
@@ -20,7 +20,7 @@
             <div class="section-header">
               <h2 id="eval-overview-title">概览</h2>
               <span role="status"><GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" /></span>
-              <button type="button" class="text-button" @click="load">刷新评测</button>
+              <button type="button" class="text-button" @click="reload">刷新评测</button>
             </div>
             <dl class="evaluation-overview">
               <div><dt>评测 ID</dt><dd><code class="lw-mono">{{ shortId(evaluation.id) }}</code></dd></div>
@@ -126,7 +126,7 @@ const evaluationId = computed(() => (typeof route.params.evaluationId === 'strin
 const router = useRouter()
 const experimentId = computed(() => typeof route.query.experimentId === 'string' ? route.query.experimentId : '')
 const courseId = ref<string | null>(null)
-const { isStaff, load: loadRole } = useCourseRole(() => courseId.value)
+const { canReview, load: loadRole, reset: resetRole, onScopeChanged } = useCourseRole(() => courseId.value)
 const releases = ref<Release[]>([])
 const canRegrade = ref(false)
 const archived = ref(false)
@@ -180,6 +180,9 @@ async function load() {
   const result = await experimentGetEvaluation({ path: { id } })
   if (current !== generation) return
   if (result.error) {
+    canRegrade.value = regradeOpen.value = cancelOpen.value = false
+    releases.value = []
+    resetRole()
     evaluationState.value = { kind: 'error', diagnostic: diagnosticFromError(result.error, 'EVALUATION_LOAD_FAILED', '加载评测失败。') }
     return
   }
@@ -210,7 +213,7 @@ async function loadPermissions() {
       if (attempt !== evaluationId.value || id !== experimentId.value) return
       if (course.error) throw course.error
       archived.value = !!course.data.archivedAt
-      canRegrade.value = isStaff.value
+      canRegrade.value = canReview.value
     } else {
       const project = await getPlatformProject({ path: { id: experiment.data.projectId } })
       if (attempt !== evaluationId.value || id !== experimentId.value) return
@@ -238,7 +241,9 @@ async function runRegrade() {
       body: { targetReleaseId: regradeForm.value.targetReleaseId.trim() || null },
     })
     if (result.error) {
-      actionDiagnostic.value = diagnosticFromError(result.error, 'EVALUATION_REGRADE_FAILED', '重评失败。')
+      const diagnostic = diagnosticFromError(result.error, 'EVALUATION_REGRADE_FAILED', '重评失败。')
+      if (diagnostic.status === 403 || diagnostic.status === 404) await reload()
+      actionDiagnostic.value = diagnostic
       return
     }
     regradeOpen.value = false
@@ -256,20 +261,27 @@ async function runCancel() {
   if (id !== evaluationId.value) return
   if (result.error) {
     cancelling.value = false
-    actionDiagnostic.value = diagnosticFromError(result.error, 'EVALUATION_CANCEL_FAILED', '取消评测失败。')
+    const diagnostic = diagnosticFromError(result.error, 'EVALUATION_CANCEL_FAILED', '取消评测失败。')
+    if (diagnostic.status === 403 || diagnostic.status === 404) await reload()
+    actionDiagnostic.value = diagnostic
     return
   }
   actionDiagnostic.value = { ...makeDiagnostic('EVALUATION_CANCEL_ACCEPTED', '已请求取消，正在确认最终状态。', false), retryable: false, severity: 'info' }
   await load()
 }
 
-watch([evaluationId, experimentId], async () => {
+async function reload() {
+  resetRole()
+  courseId.value = null
+  releases.value = []
   evaluationState.value = { kind: 'idle' }
   canRegrade.value = cancelling.value = archived.value = regradeOpen.value = cancelOpen.value = false
   actionDiagnostic.value = null
   await load()
   await loadPermissions()
-}, { immediate: true })
+}
+onScopeChanged(reload)
+watch([evaluationId, experimentId], reload, { immediate: true })
 </script>
 
 <style scoped>

@@ -101,6 +101,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { watchCourseDenial } from '../teaching'
 import {
   experimentAppeal,
   experimentEvaluate,
@@ -124,6 +125,7 @@ const router = useRouter()
 
 const appeals = ref<AsyncState<Appeal[]>>({ kind: 'idle' })
 const diagnostic = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value, () => appeals.value.kind === 'error' ? appeals.value.diagnostic : null)
 const evaluating = ref(false)
 const appealRequest = ref('')
 const appealBusy = ref(false)

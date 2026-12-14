@@ -32,7 +32,7 @@
         <span class="lw-field-label">学生</span>
         <select v-model="targetId" class="text-input" data-testid="extension-subject">
           <option value="" disabled>请选择学生</option>
-          <option v-for="student in students" :key="student.id" :value="student.id">{{ student.subjectId }} · {{ student.issuer }}</option>
+          <option v-for="student in students" :key="student.id" :value="student.id">{{ memberName(student) }} · {{ student.issuer }}</option>
         </select>
       </label>
       <label class="lw-field"><span class="lw-field-label">新截止时间（{{ localZone }}）</span><AppDateTimePicker v-model="due" data-testid="extension-due" /></label>
@@ -55,7 +55,8 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import AppDateTimePicker from '@/components/form/AppDateTimePicker.vue'
 import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { localZone, toInstant, useCollection } from '../teaching'
+import { localZone, toInstant, useCollection, watchCourseDenial } from '../teaching'
+import { memberName } from '../labels'
 const props = defineProps<{ experimentId: string; courseId: string; releases: Release[]; students: CourseMember[]; archived: boolean }>()
 const { state: extensions, load } = useCollection(cursor => experimentListExtensions({ path: { id: props.experimentId }, query: { limit: 100, cursor } }), 'EXPERIMENT_EXTENSIONS_FAILED', '延期')
 const { state: groups, items: groupList, load: loadGroups } = useCollection(cursor => experimentListGroups({ path: { id: props.courseId }, query: { limit: 100, cursor } }), 'COURSE_GROUPS_FAILED', '课程小组')
@@ -69,6 +70,7 @@ const due = ref('')
 const reason = ref('')
 const notice = ref('')
 const diagnostic = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value, () => extensions.value.kind === 'error' ? extensions.value.diagnostic : null)
 function groupName(id: string) { return groupList.value.find(g => g.id === id)?.name ?? shortId(id) }
 async function grant() {
   const dueAt = toInstant(due.value)

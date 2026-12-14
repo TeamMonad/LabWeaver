@@ -77,7 +77,7 @@ const projectId = ref('')
 const courseId = ref('')
 const submitting = ref(false)
 const createDiagnostic = ref<DiagnosticViewModel | null>(null)
-const { roleState, isTeacher, load: loadRole } = useCourseRole(() => courseId.value || null)
+const { roleState, isTeacher, load: loadRole, onScopeChanged } = useCourseRole(() => courseId.value || null)
 const platformTeacher = computed(() => me.value.kind === 'success' && me.value.data.roles.some(r => r === 'teacher' || r === 'platform_admin'))
 const canCreate = computed(() => courseFilter.value ? isTeacher.value && activeCourses.value.some(c => c.id === courseFilter.value) : platformTeacher.value)
 const columns = [{ key: 'title', title: '实验' }, { key: 'courseId', title: '课程' }, { key: 'createdAt', title: '创建时间' }]
@@ -117,7 +117,12 @@ async function submit() {
     submitting.value = false
   }
 }
-watch(courseFilter, id => { courseId.value = id }, { immediate: true })
+onScopeChanged(() => { void loadCourses(); void load() })
+watch(courseFilter, id => {
+  title.value = projectId.value = ''
+  createDiagnostic.value = null
+  courseId.value = id
+}, { immediate: true })
 watch(courseId, () => { void loadRole() }, { immediate: true })
 onMounted(() => { void loadCourses(); void load() })
 </script>

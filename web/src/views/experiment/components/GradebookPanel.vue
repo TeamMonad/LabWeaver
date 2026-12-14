@@ -40,7 +40,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { experimentExportGradebook, experimentListEvaluations, experimentReleaseGrades, experimentSetRubricScores, type Grade, type Release } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -50,7 +50,7 @@ import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { downloadBlob } from '@/utils/sandbox'
 import { gradeTotalText } from '../labels'
-import { scorePattern } from '../teaching'
+import { scorePattern, watchCourseDenial } from '../teaching'
 
 const props = defineProps<{ experimentId: string; staff: boolean; teacher: boolean; archived: boolean; course: boolean; releases: Release[]; state: AsyncState<Grade[]> }>()
 const emit = defineEmits<{ reload: [] }>()
@@ -62,6 +62,9 @@ const notice = ref('')
 const draft = ref<Record<string, string>>({})
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const evaluationError = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value, () => evaluationError.value, () => props.state.kind === 'error' ? props.state.diagnostic : null)
+let disposed = false
+onScopeDispose(() => { disposed = true })
 const attempts = shallowRef(new Map<string, Release>())
 const loading = computed(() => props.state.kind === 'loading' || props.state.kind === 'idle')
 const grades = computed(() => props.state.kind === 'success' ? props.state.data : [])
@@ -149,6 +152,7 @@ async function exportGradebook() {
   diagnostic.value = null
   try {
     const result = await experimentExportGradebook({ path: { id: props.experimentId }, responseType: 'text' })
+    if (disposed) return
     if (result.error) {
       diagnostic.value = diagnosticFromError(result.error, 'EXPERIMENT_EXPORT_FAILED', '导出成绩册失败。')
       return

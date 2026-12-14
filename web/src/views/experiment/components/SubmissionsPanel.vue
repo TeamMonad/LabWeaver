@@ -41,7 +41,7 @@ import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticVi
 import { readCursorPage } from '@/utils/cursorPagination'
 import { formatTimestamp } from '@/utils/format'
 import { EVALUATION_STATUS_LABEL, SUBMISSION_STATUS_LABEL, VERDICT_LABEL, evaluationHint, evaluationInFlight, isInvalidEvidence, scoreText } from '../labels'
-import { useCollection } from '../teaching'
+import { useCollection, watchCourseDenial } from '../teaching'
 import SubmissionDetailDialog from './SubmissionDetailDialog.vue'
 
 const props = defineProps<{ experimentId: string; staff: boolean; archived: boolean; releases: Release[]; grades: AsyncState<Grade[]> }>()
@@ -54,6 +54,7 @@ const attempts = shallowRef(new Map<string, Evaluation[]>())
 const selectedId = ref('')
 const selected = computed(() => items.value.find(s => s.id === selectedId.value))
 const diagnostic = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value, () => state.value.kind === 'error' ? state.value.diagnostic : null)
 const loading = ref(false)
 const watching = ref(false)
 const focus = computed(() => highlighted ? items.value.find(s => s.id === highlighted) : items.value[0])

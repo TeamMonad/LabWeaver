@@ -25,7 +25,7 @@
         <DataTable v-if="staff" :columns="columns" :rows="items" aria-label="作业列表">
           <template #id="{ row }"><code>{{ shortId(row.id) }}</code></template>
           <template #releaseId="{ row }">{{ releaseName(row.releaseId) }}</template>
-          <template #status="{ row }">{{ row.preview ? '预览 · ' : '' }}{{ ASSIGNMENT_STATUS_LABEL[row.status] ?? row.status }}</template>
+          <template #status="{ row }">{{ row.preview ? '预览 · ' : '' }}{{ assignmentProgress(row) }}</template>
           <template #actions="{ row }">
             <RouterLink v-if="!experiment.courseId && !row.preview && row.workspaceId && row.status === 'ready'" :to="workspaceLink(row.id)">进入工作区编辑与提交</RouterLink>
             <button v-if="!archived && !row.preview && ['ready', 'failed'].includes(row.status)" type="button" class="danger-button small" :disabled="!!operation || resetting" :data-testid="`assignment-reset-${row.id}`" @click="resetTarget = row">重置</button>
@@ -34,7 +34,7 @@
         <template v-else>
           <div v-for="assignment in mine" :key="assignment.id" class="lw-actions work-row">
             <span>{{ formatTimestamp(assignment.createdAt) }}</span>
-            <span role="status">{{ ASSIGNMENT_STATUS_LABEL[assignment.status] ?? assignment.status }}</span>
+            <span role="status">{{ assignmentProgress(assignment) }}</span>
             <RouterLink v-if="!archived && assignment.workspaceId && assignment.status === 'ready'" class="filled-button" :to="workspaceLink(assignment.id)" data-testid="assignment-workspace">进入工作区编辑与提交</RouterLink>
             <span v-else-if="assignment.status === 'failed'" class="lw-hint">请联系教师检查模板、资源额度和集群后重置作业。</span>
             <span v-else-if="assignment.status === 'ready' && !assignment.workspaceId" class="lw-hint">尚未获得工作区信息，请刷新或联系教师。</span>
@@ -42,7 +42,7 @@
         </template>
       </template>
     </AsyncStateView>
-    <CreateAssignmentDialog v-if="open && current" :experiment="experiment" :releases="releases" :initial="current" :staff="staff" :students="students" @close="open = false" @created="created" />
+    <CreateAssignmentDialog v-if="open && current" :experiment="experiment" :releases="releases" :initial="current" :staff="staff" :assistant="assistant" :students="students" @close="open = false" @created="created" />
     <ConfirmDialog :open="!!resetTarget" title="重置作业" description="重置会重建学生环境。请先导出需要保留的文件。" confirm-text="重置" severity="error" @confirm="runReset" @cancel="resetTarget = null" />
   </section>
 </template>
@@ -57,11 +57,11 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, type DiagnosticViewModel } from '@/types/async'
 import { formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
-import { ASSIGNMENT_MODE_LABEL, ASSIGNMENT_STATUS_LABEL, GRADE_VISIBILITY_LABEL } from '../labels'
-import { useCollection } from '../teaching'
+import { ASSIGNMENT_MODE_LABEL, assignmentProgress, GRADE_VISIBILITY_LABEL } from '../labels'
+import { useCollection, watchCourseDenial } from '../teaching'
 import CreateAssignmentDialog from './CreateAssignmentDialog.vue'
 
-const props = defineProps<{ experiment: Experiment; releases: Release[]; staff: boolean; archived: boolean; students: CourseMember[] }>()
+const props = defineProps<{ experiment: Experiment; releases: Release[]; staff: boolean; assistant: boolean; archived: boolean; students: CourseMember[] }>()
 const router = useRouter()
 const { state, items, load, refresh: refreshList } = useCollection(cursor => experimentListAssignments({ path: { id: props.experiment.id }, query: { limit: 100, cursor } }), 'EXPERIMENT_ASSIGNMENTS_FAILED', '作业')
 const columns = [{ key: 'id', title: '作业编号' }, { key: 'releaseId', title: '版本' }, { key: 'status', title: '状态' }, { key: 'actions', title: '操作' }]
@@ -74,6 +74,7 @@ const resetTarget = ref<Assignment | null>(null)
 const resetting = ref(false)
 const operation = ref<ExperimentAccepted | null>(null)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value, () => state.value.kind === 'error' ? state.value.diagnostic : null)
 const disposed = ref(false)
 onScopeDispose(() => { disposed.value = true })
 const polling = computed(() => !disposed.value && !diagnostic.value && (!!operation.value || items.value.some(a => ['creating', 'resetting', 'deleting'].includes(a.status))))

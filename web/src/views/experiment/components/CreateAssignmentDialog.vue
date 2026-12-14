@@ -21,12 +21,13 @@
       </AsyncStateView>
       <template v-if="groupMode">
         <AsyncStateView :state="groups" empty-text="请先由教师分配课程小组。" @retry="loadGroups">
-          <template #success="{ data }">
-            <label class="lw-field">
+          <template #success>
+            <p v-if="!groupList.length" class="lw-hint">当前负责的班级中没有可管理的小组。</p>
+            <label v-else class="lw-field">
               <span class="lw-field-label">小组</span>
               <select v-model="groupId" class="text-input" name="group" required data-testid="assignment-group">
                 <option value="" disabled>请选择小组</option>
-                <option v-for="group in data" :key="group.id" :value="group.id">{{ group.name }}</option>
+                <option v-for="group in groupList" :key="group.id" :value="group.id">{{ group.name }}</option>
               </select>
             </label>
           </template>
@@ -37,11 +38,11 @@
           <span class="lw-field-label">课程学生</span>
           <select v-model="memberId" class="text-input" name="member" required data-testid="assignment-subject">
             <option value="" disabled>请选择学生</option>
-            <option v-for="student in students" :key="student.id" :value="student.id">{{ student.subjectId }} · {{ student.issuer }}</option>
+            <option v-for="student in students" :key="student.id" :value="student.id">{{ memberName(student) }} · {{ student.issuer }}</option>
           </select>
         </label>
-        <p v-else>请先邀请学生加入课程。</p>
-        <details><summary>指定已绑定课程付款的项目</summary><ProjectPicker v-model="projectId" optional label="作业项目" test-id="assignment-project" /></details>
+        <p v-else>{{ assistant ? '当前负责班级中尚无学生，请联系教师核对分班。' : '请先邀请学生加入课程。' }}</p>
+        <details v-if="!assistant"><summary>指定已绑定课程付款的项目</summary><ProjectPicker v-model="projectId" optional label="作业项目" test-id="assignment-project" /></details>
       </template>
       <DiagnosticBanner v-if="templateState.kind === 'error'" :diagnostic="templateState.diagnostic" @retry="loadTemplates" />
       <p v-else-if="templateState.kind === 'loading'" class="lw-hint">读取工作区参数…</p>
@@ -72,13 +73,15 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import { diagnosticFromError, makeDiagnostic, type DiagnosticViewModel } from '@/types/async'
 import { idempotencyKey } from '@/utils/format'
 import { templateVersionLabel } from '@/utils/workspace'
-import { useCollection } from '../teaching'
+import { useCollection, watchCourseDenial } from '../teaching'
+import { memberName, studentDirectory } from '../labels'
 import ProjectPicker from './ProjectPicker.vue'
-const props = defineProps<{ experiment: Experiment; releases: Release[]; initial: Release; staff: boolean; students: CourseMember[] }>()
+const props = defineProps<{ experiment: Experiment; releases: Release[]; initial: Release; staff: boolean; assistant: boolean; students: CourseMember[] }>()
 const emit = defineEmits<{ close: []; created: [result: ExperimentAccepted] }>()
 const id = useId()
 const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
+watchCourseDenial(() => diagnostic.value)
 const releaseId = ref(props.initial.id)
 const current = computed(() => props.releases.find(r => r.id === releaseId.value) ?? props.initial)
 const groupMode = computed(() => current.value.snapshot.assignmentMode === 'group')
@@ -89,7 +92,8 @@ const projectId = ref('')
 const parameters = ref('{}')
 const { state: clusterState, items: clusterList, load: loadClusters } = useCollection(cursor => listClusters({ query: { limit: 100, cursor } }), 'CLUSTER_LIST_FAILED', '集群')
 const clusters = computed(() => clusterList.value.filter(cluster => cluster.status === 'ready'))
-const { state: groups, items: groupList, load: loadGroups } = useCollection(cursor => experimentListGroups({ path: { id: props.experiment.courseId! }, query: { limit: 100, cursor } }), 'COURSE_GROUPS_FAILED', '课程小组')
+const { state: groups, items: allGroups, load: loadGroups } = useCollection(cursor => experimentListGroups({ path: { id: props.experiment.courseId! }, query: { limit: 100, cursor } }), 'COURSE_GROUPS_FAILED', '课程小组')
+const groupList = computed(() => props.assistant ? allGroups.value.filter(studentDirectory(props.students).includesGroup) : allGroups.value)
 const { state: templateState, items: templates, load: loadTemplates } = useCollection(cursor => listTemplates({ query: { limit: 200, cursor } }), 'ASSIGNMENT_TEMPLATE_FAILED', '模板参数')
 const template = computed(() => templates.value.find(t => t.id === current.value.snapshot.templateVersionId))
 const required = computed(() => Object.entries(template.value?.parameters ?? {}).filter(([, param]) => param.default == null).map(([name]) => name))

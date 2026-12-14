@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed } from 'vue'
+import { computed, reactive } from 'vue'
 import type * as Sdk from '@labweaver/client-sdk'
 import type * as VueRouter from 'vue-router'
 import CourseListView from '@/views/experiment/CourseListView.vue'
@@ -13,6 +13,14 @@ const sdk = vi.hoisted(() => ({
   experimentGetCourse: vi.fn(),
   experimentListMembers: vi.fn(),
   experimentSetMember: vi.fn(),
+  experimentRemoveMember: vi.fn(),
+  searchDirectoryUsers: vi.fn(),
+  listPools: vi.fn(),
+  getPoolAllocation: vi.fn(),
+  listReservations: vi.fn(),
+  createReservation: vi.fn(),
+  listTemplates: vi.fn(),
+  listNodeGroups: vi.fn(),
   experimentListGroups: vi.fn(),
   experimentList: vi.fn(),
   experimentListReleases: vi.fn(),
@@ -42,7 +50,7 @@ const meState = vi.hoisted(() => ({
     },
   },
 }))
-const routeState = vi.hoisted(() => ({ params: { courseId: '' } as Record<string, string>, query: {} as Record<string, string> }))
+const routeState = reactive({ params: { courseId: '' } as Record<string, string>, query: {} as Record<string, string> })
 
 vi.mock('@labweaver/client-sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof Sdk>()
@@ -89,7 +97,7 @@ function mockCourseDetail(staff = true) {
   sdk.experimentList.mockResolvedValue({ data: { items: [{ id: 'lab', courseId: COURSE, title: '进程' }], nextCursor: null } })
   sdk.experimentListReleases.mockResolvedValue({ data: { items: [{ id: 'rel-1', version: 1, snapshot: { title: '实验一' } }], nextCursor: null } })
   sdk.experimentGetCourse.mockResolvedValue({ data: course, error: undefined })
-  sdk.experimentListMembers.mockResolvedValue({ data: { items: staff ? [member, studentMember] : [member], nextCursor: null }, error: undefined })
+  sdk.experimentListMembers.mockResolvedValue({ data: { items: staff ? [member, studentMember] : [{ ...studentMember, subjectId: 'outsider' }], nextCursor: null }, error: undefined })
   sdk.experimentListGroups.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
   sdk.experimentListSections.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
   sdk.experimentGetInvite.mockResolvedValue({ data: { enabled: false, hasCode: false }, error: undefined })
@@ -234,7 +242,7 @@ describe('CourseDetailView', () => {
     expect(staff.find('[data-testid="course-tab-roster"]').exists()).toBe(true)
     staff.unmount()
 
-    // A student (not in the member list) sees no staff tabs.
+    // Students can see their own membership but no staff tabs.
     meState.value = { ...meState.value, data: { ...meState.value.data, subject: 'outsider', roles: [] } }
     routeState.params = { courseId: COURSE }
     mockCourseDetail(false)
@@ -243,6 +251,219 @@ describe('CourseDetailView', () => {
     expect(student.find('[data-testid="course-tab-members"]').exists()).toBe(false)
     expect(student.find('[data-testid="course-experiments-link"]').exists()).toBe(true)
     student.unmount()
+  })
+
+  const sections = [{ id: 'a', courseId: COURSE, name: '甲班' }, { id: 'b', courseId: COURSE, name: '乙班' }]
+  const assistant = { ...studentMember, id: 'ta', role: 'assistant', subjectId: 'ta-1', sectionIds: ['a'] }
+  const page = (items: unknown[]) => ({ data: { items, nextCursor: null } })
+  async function membersPage(rows: unknown[]) {
+    routeState.params = { courseId: COURSE }
+    mockCourseDetail()
+    sdk.experimentListMembers.mockResolvedValue(page(rows))
+    sdk.experimentListSections.mockResolvedValue(page(sections))
+    const wrapper = mount(CourseDetailView, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-testid="course-tab-members"]').trigger('click')
+    return wrapper
+  }
+  function click(id: string) {
+    document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()
+  }
+  function enter(id: string, value: string) {
+    const input = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-testid="${id}"]`)!
+    input.value = value
+    input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  }
+
+  it('saves only the selected assistant classes, then clears all classes explicitly', async () => {
+    const wrapper = await membersPage([member, assistant, studentMember])
+    sdk.experimentSetMember.mockResolvedValue({ data: assistant })
+    await wrapper.get('[data-testid="member-edit-ta"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('[data-testid="member-section-a"]')!.checked).toBe(true)
+    click('member-section-b')
+    click('member-submit')
+    await flushPromises()
+    expect(sdk.experimentSetMember.mock.calls[0][0].body).toEqual({ issuer: assistant.issuer, subjectId: assistant.subjectId, role: 'assistant', sectionIds: ['a', 'b'] })
+    await wrapper.get('[data-testid="member-edit-ta"]').trigger('click')
+    await flushPromises()
+    click('member-section-a')
+    click('member-submit')
+    await flushPromises()
+    expect(sdk.experimentSetMember.mock.calls[1][0].body.sectionIds).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('changes roles only after confirmation and does not carry assistant classes over to a student', async () => {
+    const wrapper = await membersPage([member, { ...assistant, sectionIds: ['a', 'b'] }])
+    sdk.experimentSetMember.mockResolvedValue({ data: studentMember })
+    await wrapper.get('[data-testid="member-edit-ta"]').trigger('click')
+    await flushPromises()
+    enter('member-role', 'student')
+    await flushPromises()
+    expect(document.querySelector<HTMLSelectElement>('[data-testid="member-section"]')!.value).toBe('')
+    enter('member-section', 'b')
+    click('member-submit')
+    await flushPromises()
+    expect(sdk.experimentSetMember).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.experimentSetMember.mock.calls[0][0].body).toEqual({ issuer: assistant.issuer, subjectId: assistant.subjectId, role: 'student', sectionIds: ['b'] })
+    wrapper.unmount()
+  })
+
+  it('selects a directory identity and a single class without typing an issuer or subject', async () => {
+    const wrapper = await membersPage([member])
+    sdk.searchDirectoryUsers.mockResolvedValue({ data: [{ username: '24001', displayName: '学生甲', issuer: 'campus', subjectId: 'account' }] })
+    sdk.experimentSetMember.mockResolvedValue({ data: studentMember })
+    await wrapper.get('[data-testid="member-add"]').trigger('click')
+    await flushPromises()
+    enter('member-search', '24001')
+    click('member-search-submit')
+    await flushPromises()
+    document.querySelector<HTMLInputElement>('input[name="account"]')!.click()
+    enter('member-section', 'b')
+    click('member-submit')
+    await flushPromises()
+    expect(sdk.experimentSetMember.mock.calls[0][0].body).toEqual({ issuer: 'campus', subjectId: 'account', role: 'student', sectionIds: ['b'] })
+    wrapper.unmount()
+  })
+
+  it('excludes mixed groups and drops the previous student list after the assistant is reassigned', async () => {
+    const own = { ...assistant, subjectId: member.subjectId }
+    const student = { ...studentMember, sectionIds: ['a'] }
+    const foreign = { ...studentMember, id: 'outside', issuer: 'unrelated', sectionIds: ['b'] }
+    sdk.experimentListGroups.mockResolvedValueOnce(page([{ id: 'ours', name: '可管理小组', projectId: 'proj', members: [student] }, { id: 'mixed', name: '混班小组', projectId: 'proj', members: [student, foreign] }]))
+    const wrapper = await membersPage([own, student, foreign])
+    expect(wrapper.find('[data-testid="member-add"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="course-tab-groups"]').trigger('click')
+    expect(wrapper.text()).toContain('可管理小组')
+    expect(wrapper.text()).not.toContain('混班小组')
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...own, sectionIds: ['b'] }]))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('可管理小组')
+    expect(wrapper.text()).not.toContain('student-1')
+    wrapper.unmount()
+  })
+
+  it('keeps the last teacher, confirms removal by identity, then refreshes the authoritative roster', async () => {
+    const wrapper = await membersPage([member, { ...studentMember, studentNumber: '24123', displayName: '王同学' }])
+    expect(wrapper.find(`[data-testid="member-remove-${member.id}"]`).exists()).toBe(false)
+    expect(wrapper.text()).toContain('王同学 · 24123')
+    sdk.experimentRemoveMember.mockResolvedValue({ data: studentMember })
+    sdk.experimentListMembers.mockResolvedValue(page([member]))
+    await wrapper.get(`[data-testid="member-remove-${studentMember.id}"]`).trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('不会自动回组')
+    expect(sdk.experimentRemoveMember).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.experimentRemoveMember).toHaveBeenCalledWith({ path: { id: COURSE }, headers: { 'Idempotency-Key': expect.any(String) }, body: { issuer: studentMember.issuer, subjectId: studentMember.subjectId } })
+    expect(wrapper.text()).not.toContain('24123')
+    expect(wrapper.text()).toContain('成员已移除')
+    wrapper.unmount()
+  })
+
+  it('discards open editor and private data when the member mutation is denied after reassignment', async () => {
+    const wrapper = await membersPage([member, assistant, { ...studentMember, displayName: '不可见学生' }])
+    sdk.experimentSetMember.mockResolvedValue({ error: problem(403, 'forbidden', 'role changed') })
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...member, role: 'assistant', sectionIds: [] }]))
+    await wrapper.get('[data-testid="member-edit-ta"]').trigger('click')
+    await flushPromises()
+    click('member-section-b')
+    click('member-submit')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="member-submit"]')).toBeNull()
+    expect(wrapper.text()).not.toContain('不可见学生')
+    expect(wrapper.text()).toContain('未分班的助教')
+    expect(wrapper.find('[data-testid="course-tab-members"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="course-tab-invite"]').exists()).toBe(false)
+    expect(sdk.experimentSetMember).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('does not retain a previous course’s invite code or uncommitted roster while switching', async () => {
+    const wrapper = await mountDetail()
+    sdk.experimentSetInvite.mockResolvedValue({ data: { enabled: true, hasCode: true, code: 'old-invite' } })
+    await wrapper.get('[data-testid="course-tab-invite"]').trigger('click')
+    await wrapper.get('[data-testid="invite-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="course-tab-roster"]').trigger('click')
+    await wrapper.get('[data-testid="roster-csv"]').setValue('old-student')
+    const second = { ...course, id: 'other', name: '另一门课' }
+    sdk.experimentGetCourse.mockResolvedValue({ data: second })
+    sdk.experimentListMembers.mockResolvedValue(page([{ ...member, courseId: second.id }]))
+    routeState.params = { courseId: second.id }
+    await flushPromises()
+    expect(wrapper.text()).toContain(second.name)
+    await wrapper.get('[data-testid="course-tab-invite"]').trigger('click')
+    expect(wrapper.text()).not.toContain('old-invite')
+    await wrapper.get('[data-testid="course-tab-roster"]').trigger('click')
+    expect((wrapper.get('[data-testid="roster-csv"]').element as HTMLTextAreaElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('scopes the pool, timezone-aware current window and teacher request to the opened course', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-06-07T16:30:00Z'))
+    const wrapper = await mountDetail()
+    try {
+      sdk.listPools.mockResolvedValue(page([{ id: 'other', kind: 'course', ownerId: 'other' }, { id: 'mine', kind: 'course', ownerId: COURSE }]))
+      sdk.getPoolAllocation.mockResolvedValue({ data: { runningEnvironments: 4, concurrencyCap: 4, waiting: 2 } })
+      const reservation = { id: 'own', courseId: COURSE, startTime: '00:00:00', endTime: '01:00:00', timezone: 'Asia/Shanghai', weekdayMask: 1, count: 3, templateVersionId: 'tpl', status: 'approved', nodeGroup: '' }
+      sdk.listReservations.mockResolvedValue(page([reservation, { ...reservation, courseId: 'other', id: 'foreign', nodeGroup: 'foreign-group' }]))
+      sdk.listTemplates.mockResolvedValue(page([{ id: 'tpl', visibility: 'platform', name: 'C++', version: 'v1' }, { id: 'foreign', visibility: 'course', ownerId: 'other', name: '其他模板' }]))
+      sdk.listNodeGroups.mockResolvedValue({ data: { items: [{ name: 'cpu' }] } })
+      sdk.createReservation.mockResolvedValue({ data: { ...reservation, status: 'pending' } })
+      await wrapper.get('[data-testid="course-tab-capacity"]').trigger('click')
+      await flushPromises()
+      expect(sdk.getPoolAllocation).toHaveBeenCalledWith({ path: { id: 'mine' } })
+      expect(wrapper.text()).toContain('已批准 · 当前时段')
+      expect(wrapper.text()).not.toContain('foreign-group')
+      expect(wrapper.get('[data-testid="course-capacity"]').text()).toContain('排队等待 2')
+      await wrapper.get('[data-testid="reservation-open"]').trigger('click')
+      await flushPromises()
+      expect(document.body.textContent).not.toContain('其他模板')
+      enter('reservation-template', 'tpl')
+      enter('reservation-start', '10:00')
+      enter('reservation-end', '09:00')
+      click('weekday-0')
+      await flushPromises()
+      click('weekday-6')
+      await flushPromises()
+      click('reservation-submit')
+      await flushPromises()
+      expect(sdk.createReservation).not.toHaveBeenCalled()
+      expect(document.body.textContent).toContain('不可跨午夜')
+      enter('reservation-end', '11:00')
+      click('reservation-submit')
+      await flushPromises()
+      expect(sdk.createReservation.mock.calls[0][0].body).toEqual({ courseId: COURSE, templateVersionId: 'tpl', count: 1, weekdayMask: 65, nodeGroup: '', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Shanghai' })
+      expect(wrapper.text()).toContain('课堂预留：待审批')
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('approves an existing pending reservation only after confirmation, preserving the requested window', async () => {
+    meState.value.data.roles = ['platform_admin']
+    const wrapper = await mountDetail()
+    const request = { courseId: COURSE, templateVersionId: 'tpl', count: 5, weekdayMask: 20, nodeGroup: 'gpu', startTime: '13:00', endTime: '14:30', timezone: 'UTC' }
+    const pending = { ...request, id: 'pending', status: 'pending', startTime: '13:00:00', endTime: '14:30:00' }
+    sdk.listPools.mockResolvedValue(page([]))
+    sdk.listTemplates.mockResolvedValue(page([]))
+    sdk.listReservations.mockResolvedValueOnce(page([pending])).mockResolvedValue(page([{ ...pending, status: 'approved' }]))
+    sdk.createReservation.mockResolvedValue({ data: { ...pending, status: 'approved' } })
+    await wrapper.get('[data-testid="course-tab-capacity"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="approve-pending"]').trigger('click')
+    await flushPromises()
+    expect(sdk.createReservation).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog__actions .filled-button')!.click()
+    await flushPromises()
+    expect(sdk.createReservation.mock.calls[0][0].body).toEqual(request)
+    expect(wrapper.find('[data-testid="approve-pending"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已批准')
+    wrapper.unmount()
   })
 
   it('generates an invite code and shows it once', async () => {

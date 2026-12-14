@@ -1,4 +1,29 @@
-import type { Grade, Score } from '@labweaver/client-sdk'
+import type { Assignment, CourseMember, Grade, Group, Score, Subject } from '@labweaver/client-sdk'
+
+export function studentDirectory(students: CourseMember[]) {
+  const key = (m: Subject) => `${m.issuer}\u0000${m.subjectId}`
+  const names = new Map(students.map(m => [key(m), memberName(m)]))
+  return {
+    includesGroup: (group: Group) => group.members.length > 0 && group.members.every(m => names.has(key(m))),
+    display: (m: Subject) => names.get(key(m)) ?? m.subjectId,
+  }
+}
+
+export function memberName(member: CourseMember) {
+  return [member.displayName, member.studentNumber].filter(Boolean).join(' · ') || member.subjectId
+}
+
+export function assignmentProgress(item: Assignment): string {
+  if (item.status === 'creating' || item.status === 'resetting') {
+    switch (item.diagnosticCode) {
+      case 'course_pool_full': return '课程并发已满，正在排队。名额释放后自动继续，无需重复创建。'
+      case 'quota_exceeded': return '正在等待资源配额。请联系教师检查配额，平台会自动重试。'
+      case 'insufficient_credits': return '正在等待付款项目补充 Credits。请联系教师，余额恢复后自动继续。'
+    }
+  }
+  const label = ASSIGNMENT_STATUS_LABEL[item.status] ?? item.status
+  return item.diagnosticCode && item.status !== 'ready' ? `${label}（${item.diagnosticCode}）` : label
+}
 
 /**
  * Display labels for the teaching domain. Keyed by the raw wire strings so they can be
