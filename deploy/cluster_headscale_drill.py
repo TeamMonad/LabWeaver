@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import time
 
-from cluster_backup import HASH_FILE, HEADSCALE_SQLITE_SCRIPT
+from cluster_backup import HASH_FILE, HEADSCALE_SQLITE_SCRIPT, test_session
 from cluster_site import BACKUP_STORE
 
 VPN = 'lw-test-vpn'
@@ -77,44 +77,6 @@ def private_tls(host):
     return cert.public_bytes(serialization.Encoding.PEM), key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
-
-# Only this short-lived init container can access the existing stage backup
-# credentials. Exchange them for a 15-minute, prefix-scoped read-only session.
-# No client credentials are written to an API object, argument or log.
-READ_SESSION = r'''
-import datetime, hashlib, hmac, http.client, json, os, pathlib, shlex, ssl, sys, urllib.parse, xml.etree.ElementTree as ET
-sys.excepthook = lambda *args: print('read-only STS exchange failed', file=sys.stderr)
-os.umask(0o077)
-host = 'minio.lw-test.svc'
-bucket = 'arn:aws:s3:::' + os.environ['BUCKET']
-policy = {'Version':'2012-10-17','Statement':[
- {'Effect':'Allow','Action':['s3:GetBucketLocation'],'Resource':[bucket]},
- {'Effect':'Allow','Action':['s3:ListBucket'],'Resource':[bucket], 'Condition':{'StringLike':{'s3:prefix':['headscale/test/*']}}},
- {'Effect':'Allow','Action':['s3:GetObject'],'Resource':[bucket + '/headscale/test/*']}]}
-body = urllib.parse.urlencode({'Action':'AssumeRole','Version':'2011-06-15','DurationSeconds':'900','Policy':json.dumps(policy)}).encode()
-now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-scope = now[:8] + '/us-east-1/sts/aws4_request'
-digest = hashlib.sha256(body).hexdigest()
-headers = {'content-type':'application/x-www-form-urlencoded','host':host+':9000','x-amz-content-sha256':digest,'x-amz-date':now}
-signed = ';'.join(headers)
-canonical = 'POST\n/\n\n' + ''.join(k+':'+v+'\n' for k,v in headers.items()) + '\n' + signed + '\n' + digest
-key = ('AWS4'+os.environ['SECRET']).encode()
-for part in scope.split('/'):
-    key = hmac.digest(key, part.encode(), 'sha256')
-signature = hmac.digest(key, ('AWS4-HMAC-SHA256\n' + now+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()).encode(), 'sha256').hex()
-headers['authorization'] = 'AWS4-HMAC-SHA256 Credential='+os.environ['ACCESS']+'/'+scope+', SignedHeaders='+signed+', Signature='+signature
-conn = http.client.HTTPSConnection(host,9000,timeout=15,context=ssl.create_default_context(cafile='/ca/ca.crt'))
-conn.request('POST','/',body,headers)
-response = conn.getresponse()
-if response.status!=200:
-    raise SystemExit('STS HTTP '+str(response.status))
-result = ET.fromstring(response.read(65536))
-with open('/session/env','x') as stream:
-    for var,field in [('AWS_ACCESS_KEY_ID','AccessKeyId'),('AWS_SECRET_ACCESS_KEY','SecretAccessKey'),('AWS_SESSION_TOKEN','SessionToken')]:
-        value = result.findtext('.//{*}'+field)
-        if not value: raise SystemExit('missing read session attribute')
-        stream.write('export '+var+'='+shlex.quote(value)+'\n')
-'''
 
 # Pack the selected state into a separate password-protected repository in
 # memory. Never run forget, prune, backup or init against the live repository.
@@ -446,7 +408,7 @@ class HeadscaleDrill:
         }, ns=VPN)
         ref = lambda key: {'secretKeyRef': {'name': 'lw-headscale-backup', 'key': key}}
         session = container('read-session', self.d.python_image, [('ca', '/ca', True), ('session', '/session', False)],
-                            ['python3', '-I', '-c', READ_SESSION])
+                            ['python3', '-I', '-c', test_session('headscale/test')])
         session['env'] = [{'name': 'BUCKET', 'value': BACKUP_STORE['bucket']},
                           {'name': 'ACCESS', 'valueFrom': ref('access-key')}, {'name': 'SECRET', 'valueFrom': ref('secret-key')}]
         reader = container('fetch', self.images['restic'], [('ca', '/ca', True), ('session', '/session', True),

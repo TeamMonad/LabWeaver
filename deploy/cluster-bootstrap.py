@@ -1523,14 +1523,6 @@ elif args.action == 'stage':
         save(backup_policy_path, {'Version': '2012-10-17', 'Statement': [{'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'], 'Resource': ['arn:aws:s3:::' + backup_bucket]}, {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'Resource': ['arn:aws:s3:::' + backup_bucket + '/*']}]})
         run([*mc_args, 'admin', 'policy', 'create', 'stage', 'backups-only', str(backup_policy_path)])
         run([*mc_args, 'admin', 'policy', 'attach', 'stage', 'backups-only', '--user', account['s3Access']])
-        if STAGE == 'test':
-            # Drills only need to read encrypted snapshots. Do not clone VPN
-            # Secrets or hand an inspection Job the artifact writer credentials.
-            reader = cluster_barman.scoped_account(lambda *argv: run([*mc_args, *argv]), 'stage',
-                                                    'restic-recovery-test', cluster_barman.bucket_policy(backup_bucket, '', False),
-                                                    credentials, save, private)
-            password = credentials('backup-restic', lambda: {'password': secrets.token_urlsafe(32)})
-            secret('lw-restic-recovery', NS, {**reader, **password, 'ca.crt': stage_ca})
     finally:
         forward.terminate()
         forward.wait(timeout=10)
