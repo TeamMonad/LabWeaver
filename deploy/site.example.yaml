@@ -61,6 +61,11 @@ gatewayVip: 198.51.100.140                            # MetalLB address of the s
 # base backup and all required WAL. Not an off-site copy. Choose before binding.
 # barmanNodeAddress: {test: 203.0.113.12, prod: 203.0.113.11}
 # barmanStorageGiB: {test: 32, prod: 180}
+# Existing unsupervised lw-prod/business-db only: after approval, use the
+# barman-supervise action with --stage prod --source-uid <approved UID> and
+# --source-resource-version <approved resourceVersion>. This only changes the
+# update strategy. Re-review changed revisions. During full bootstrap, verify
+# replication and approve a prepared standby switchover separately when prompted.
 # M12 Alertmanager receivers (4.2); each receiver is omitted while its inputs
 # are absent. alertmanager_smtp_password_file: optional 0600 file outside the
 # repository, read only when a real (non-PLACEHOLDER) username is also set.

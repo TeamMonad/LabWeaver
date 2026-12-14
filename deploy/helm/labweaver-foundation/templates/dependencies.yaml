@@ -1,9 +1,13 @@
 {{- if and .Values.postgres.enabled .Values.postgres.image }}
 {{- $barman := false }}
+{{- $prod := and (eq .Values.stage "prod") (eq .Release.Namespace "lw-prod") }}
 {{- if has .Values.stage (list "test" "prod") }}
 {{- /* Ordinary release applies do not pass bootstrap-only values. Preserve
        archiving once the stage has provisioned its store and enabled WAL. */}}
 {{- $db := lookup "postgresql.cnpg.io/v1" "Cluster" .Release.Namespace "business-db" }}
+{{- if and $prod $db (ne (dig "spec" "primaryUpdateStrategy" "" $db) "supervised") }}
+{{- fail "Existing production business-db requires the approved barman-supervise operation before upgrade" }}
+{{- end }}
 {{- $barman = or .Values.postgres.barman (eq (dig "metadata" "annotations" "labweaver.io/barman" "" $db) "enabled") }}
 {{- if and $barman (ne .Release.Namespace (printf "lw-%s" .Values.stage)) }}
 {{- fail "Barman requires a matching stage namespace" }}
@@ -19,6 +23,9 @@ metadata:
   {{- end }}
 spec:
   instances: {{ .Values.postgres.instances }}
+  {{- if $prod }}
+  primaryUpdateStrategy: supervised
+  {{- end }}
   {{- if $barman }}
   postgresql:
     parameters:
