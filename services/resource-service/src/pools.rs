@@ -28,6 +28,8 @@ use std::sync::{Arc, Once};
 use time::{OffsetDateTime, Time, UtcOffset};
 use uuid::Uuid;
 
+pub mod course_limits;
+
 /// The concurrency cap a course pool enforces on running student environments.
 pub const COURSE_CONCURRENCY_CAP: i32 = 100;
 
@@ -141,8 +143,8 @@ impl Quantities {
         vm_count: i64,
     ) -> Result<Self, Error> {
         Ok(Self {
-            cpu_milli: cpu_milli(cpu)?,
-            memory_bytes: memory_bytes(memory)?,
+            cpu_milli: if matches!(cpu, "0" | "0m") { 0 } else { cpu_milli(cpu)? },
+            memory_bytes: if memory == "0" { 0 } else { memory_bytes(memory)? },
             storage_gib,
             gpu: gpu_count(gpu)?,
             vm_count,
@@ -259,7 +261,12 @@ async fn allocated_in(
             i64::from(row.try_get::<i32, _>("vm_count")?),
         )?);
     }
-    total = total.add(&project_limits_in(tx, owner_id).await?);
+    if sqlx::query_scalar::<_, bool>("SELECT kind='course' FROM resource.pools WHERE id=$1")
+        .bind(pool).fetch_one(&mut **tx).await? {
+        total = total.add(&course_limits::allocated(tx, pool).await?);
+    } else {
+        total = total.add(&project_limits_in(tx, owner_id).await?);
+    }
     Ok(total)
 }
 
@@ -274,8 +281,9 @@ async fn project_limits_in(
         Some(owner) => {
             sqlx::query(
                 "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
-                 JOIN resource.access_projects p ON p.project_id=l.project_id \
-                 WHERE p.organization_id=$1",
+                 LEFT JOIN resource.access_projects p ON p.project_id=l.project_id \
+                 LEFT JOIN platform.course_quota_projects h ON h.project_id=l.project_id \
+                 WHERE COALESCE(h.organization_id,p.organization_id)=$1",
             )
             .bind(owner)
             .fetch_all(&mut **tx)
@@ -285,7 +293,8 @@ async fn project_limits_in(
             sqlx::query(
                 "SELECT l.cpu,l.memory,l.storage_gib,l.gpu,l.vm_count FROM resource.project_limits l \
                  JOIN resource.access_projects p ON p.project_id=l.project_id \
-                 WHERE p.organization_id IS NULL",
+                 LEFT JOIN platform.course_quota_projects h ON h.project_id=l.project_id \
+                 WHERE p.organization_id IS NULL AND h.project_id IS NULL",
             )
             .fetch_all(&mut **tx)
             .await?
@@ -625,11 +634,29 @@ pub async fn reserve_project(
         &defaults.gpu.to_string(),
         i64::from(defaults.vm_count),
     )?;
-    if let Some(pool) = org_pool {
-        reserve(&mut tx, pool, &delta).await?;
-    }
-    if let Some(root) = root {
-        reserve(&mut tx, root, &delta).await?;
+    let hidden_payer: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM platform.course_quota_projects
+                       WHERE project_id=$1 AND payer_id=project_id)",
+    ).bind(body.project_id).fetch_one(&mut *tx).await?;
+    if hidden_payer {
+        let pool = org_pool.ok_or_else(pool_unconfigured)?;
+        // The parent's allocation includes this organization's full ceiling.
+        // Count the payer inside that ceiling, not again against the root.
+        let occupied = allocated_in(&mut tx, pool, organization).await?;
+        if !occupied.add(&delta).fits_within(&ceiling_of(&mut tx, pool).await?) {
+            return Err(Error::new(StatusCode::CONFLICT, "organization_pool_exhausted",
+                "Organization pool cannot cover the course payer"));
+        }
+        if let Some(root) = root {
+            reserve(&mut tx, root, &Quantities::default()).await?;
+        }
+    } else {
+        if let Some(pool) = org_pool {
+            reserve(&mut tx, pool, &delta).await?;
+        }
+        if let Some(root) = root {
+            reserve(&mut tx, root, &delta).await?;
+        }
     }
     sqlx::query(
         "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count) \
@@ -686,7 +713,9 @@ async fn access_project_organization(
     project: Uuid,
 ) -> Result<Option<Option<Uuid>>, Error> {
     Ok(
-        sqlx::query_scalar("SELECT organization_id FROM resource.access_projects WHERE project_id=$1")
+        sqlx::query_scalar("SELECT COALESCE(h.organization_id,p.organization_id)
+            FROM resource.access_projects p LEFT JOIN platform.course_quota_projects h USING(project_id)
+            WHERE p.project_id=$1")
             .bind(project)
             .fetch_optional(pool)
             .await?,

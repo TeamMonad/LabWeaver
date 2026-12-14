@@ -28,8 +28,13 @@ pub async fn effective(
         .fetch_optional(pool)
         .await?
     else {
-        return Ok((defaults.clone(), 0));
+        let inherited = crate::pools::course_limits::inherited(pool, project).await?;
+        return Ok((inherited.unwrap_or_else(|| defaults.clone()), 0));
     };
+    decode(&row)
+}
+
+pub(crate) fn decode(row: &sqlx::postgres::PgRow) -> Result<(ProjectLimits, u64), Error> {
     let count = |name: &str| -> Result<u32, Error> {
         u32::try_from(row.try_get::<i32, _>(name)?).map_err(|_| Error::invalid("Invalid limit"))
     };
@@ -46,7 +51,7 @@ pub async fn effective(
             .map_err(|_| Error::invalid("Invalid limits revision"))?,
     ))
 }
-fn contract(
+pub(crate) fn contract(
     project: Uuid,
     limits: ProjectLimits,
     revision: u64,
@@ -118,10 +123,25 @@ pub async fn admin_put(
         return Err(Error::forbidden());
     }
     let expected = expected_revision(&h)?;
-    validate(&body)?;
+    put_limits(&s.store.pool, project, expected, &body).await?;
+    Ok(Json(read(&s, project).await?))
+}
+
+/// Persist an administrator's conditional replacement and any resulting course
+/// authorization together. Project creation and temporary grants do not call this.
+pub async fn put_limits(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    expected: i64,
+    body: &PutProjectLimits,
+) -> Result<(), Error> {
+    validate(body)?;
+    let mut tx = pool.begin().await?;
+    let binding = crate::pools::course_limits::lock_project(&mut tx, project).await?;
     let int = |value: u32| i32::try_from(value).map_err(|_| Error::invalid("Limit too large"));
     let query = if expected == 0 {
-        "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count,privileged_containers) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (project_id) DO NOTHING"
+        "INSERT INTO resource.project_limits(project_id,cpu,memory,storage_gib,gpu,vm_count,privileged_containers)
+         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE $8::bigint=0 ON CONFLICT (project_id) DO NOTHING"
     } else {
         "UPDATE resource.project_limits SET cpu=$2,memory=$3,storage_gib=$4,gpu=$5,vm_count=$6,privileged_containers=$7,revision=revision+1,updated_at=now() WHERE project_id=$1 AND revision=$8"
     };
@@ -134,7 +154,7 @@ pub async fn admin_put(
         .bind(int(body.vm_count)?)
         .bind(body.privileged_containers)
         .bind(expected)
-        .execute(&s.store.pool)
+        .execute(&mut *tx)
         .await;
     let affected = match result {
         Ok(done) => done.rows_affected(),
@@ -150,18 +170,26 @@ pub async fn admin_put(
     if affected == 0 {
         return Err(Error::conflict("If-Match revision is stale"));
     }
-    Ok(Json(read(&s, project).await?))
+    if let Some(binding) = binding {
+        crate::pools::course_limits::approved_put(&mut tx, binding, project).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 pub async fn reprovision(worker: &Worker) -> Result<(), Error> {
-    let rows = sqlx::query("SELECT project_id,revision FROM resource.project_limits WHERE provisioned_revision<revision ORDER BY updated_at LIMIT 16")
+    let rows = sqlx::query(
+        "SELECT project_id,revision,NULL::uuid AS apply_token,updated_at FROM resource.project_limits
+         WHERE provisioned_revision<revision AND ($1::uuid IS NULL OR project_id=$1)
+         UNION ALL
+         SELECT project_id,0,apply_token,reserved_at FROM resource.course_execution_reservations
+         WHERE apply_token IS NOT NULL AND ($1::uuid IS NULL OR project_id=$1)
+         ORDER BY updated_at LIMIT 16",
+    ).bind(worker.project_scope)
         .fetch_all(&worker.store.pool)
         .await?;
     let namespaces: Api<Namespace> = Api::all(worker.kube.clone());
     for row in rows {
         let project: Uuid = row.try_get("project_id")?;
-        if worker.project_scope.is_some_and(|scope| scope != project) {
-            continue;
-        }
         let revision: i64 = row.try_get("revision")?;
         let name = network::namespace_name(worker.stage, project);
         if namespaces
@@ -186,11 +214,13 @@ pub async fn reprovision(worker: &Worker) -> Result<(), Error> {
                 .provision_project(&objects)
                 .await?;
         }
-        sqlx::query("UPDATE resource.project_limits SET provisioned_revision=$2 WHERE project_id=$1 AND provisioned_revision<$2")
-            .bind(project)
-            .bind(revision)
-            .execute(&worker.store.pool)
-            .await?;
+        if let Some(token) = row.try_get::<Option<Uuid>,_>("apply_token")? {
+            sqlx::query("UPDATE resource.course_execution_reservations SET apply_token=NULL WHERE project_id=$1 AND apply_token=$2")
+                .bind(project).bind(token).execute(&worker.store.pool).await?;
+        } else {
+            sqlx::query("UPDATE resource.project_limits SET provisioned_revision=$2 WHERE project_id=$1 AND provisioned_revision<$2")
+                .bind(project).bind(revision).execute(&worker.store.pool).await?;
+        }
     }
     Ok(())
 }

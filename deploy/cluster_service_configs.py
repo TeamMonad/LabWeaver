@@ -419,6 +419,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
                 '/api/v1/images', '/api/v1/admin/images',
                 '/api/v1/admin/nodes', '/api/v1/node-groups', '/api/v1/admin/queues',
                 '/api/v1/project-limits', '/api/v1/admin/project-limits',
+                '/api/v1/admin/course-limits',
                 '/api/v1/consoles', '/api/v1/tunnels', '/api/v1/terminals',
                 '/api/v1/pools', '/api/v1/resource-requests', '/api/v1/reservations',
                 '/api/v1/admin/credits', '/api/v1/admin/rates',

@@ -490,6 +490,33 @@ pub struct PoolAllocation {
     pub waiting: Option<i64>,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CourseStudentLimits {
+    pub project_id: uuid::Uuid,
+    pub limits: ProjectLimits,
+    pub reserved: bool,
+}
+
+/// A point-in-time capacity check, not a reservation. Only a committed machine
+/// creation reserves one full execution limit per student or group project.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CourseLimits {
+    pub course_id: uuid::Uuid,
+    pub course_pool_id: uuid::Uuid,
+    pub payer_project_id: uuid::Uuid,
+    pub approved: bool,
+    /// Live comparison against the course and every ancestor, not the stored pool flag.
+    pub overcommitted: bool,
+    pub limits: ProjectLimits,
+    pub available: RequestedResources,
+    pub concurrency_cap: i32,
+    pub missing_individual_projects: i64,
+    /// Active individual projects. Group reservations already reduce available.
+    pub students: Vec<CourseStudentLimits>,
+}
+
 /// A billing row whose exact fields are owned by the billing store (entries, usage
 /// intervals, charges and operation receipts). `additionalProperties` stays an object
 /// so the generated OpenAPI round-trips through utoipa's `RefOr`.

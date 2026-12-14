@@ -24,11 +24,12 @@ pub(crate) async fn enqueue(tx: &mut Transaction<'_, Postgres>, id: Uuid, op: Uu
     sqlx::query(BIND).bind(id).bind(None::<Uuid>).bind(None::<Uuid>).execute(&mut **tx).await?;
     let Some(course) = sqlx::query_scalar::<_,Option<Uuid>>("SELECT course_id FROM resource.resource_locations WHERE resource_id=$1")
         .bind(id).fetch_one(&mut **tx).await? else { return Ok(()) };
+    serialize(tx, course).await?;
+    crate::pools::course_limits::reserve_execution(tx, id).await?;
     if action == "create" && row.try_get::<Option<&str>,_>("boot")? == Some("false") { return Ok(()); }
     if action == "start" && row.try_get::<&str,_>("lifecycle")? != "stopped" {
         return Err(Error::conflict("Only a stopped classroom machine can start"));
     }
-    serialize(tx, course).await?;
     if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM resource.operations WHERE object_id=$1
           AND operation_id<>$2 AND status IN ('accepted','running') AND action IN ('start','stop','create','delete'))")
         .bind(id).bind(op).fetch_one(&mut **tx).await? {
@@ -191,6 +192,7 @@ impl Worker {
                 AND NOT EXISTS(SELECT FROM active WHERE owner_id=l.owner_id)))) FROM experiment.courses WHERE id=$1")
             .bind(course).bind(row.try_get::<Uuid,_>("owner_id")?).bind(row.try_get::<i64,_>("ticket")?).fetch_one(&mut *tx).await?;
         if !available { return Ok(false); }
+        crate::pools::course_limits::reserve_execution(&mut tx, id).await?;
         let kind = row.try_get::<&str,_>("kind")?;
         let plan: Value = row.try_get("plan")?;
         let creating = row.try_get::<&str,_>("action")? == "create" || row.try_get::<bool,_>("unprovisioned")?;

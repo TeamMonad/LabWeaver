@@ -259,6 +259,11 @@ pub async fn approve(
     }
     let delta = pools::Quantities::from_requested(&request.requested)?;
     if request.kind == RequestKind::Quota {
+        let binding = if request.target == RequestTarget::Project {
+            pools::course_limits::lock_project(&mut tx, request.target_id).await?
+        } else {
+            None
+        };
         if request.target == RequestTarget::Project {
             let pool = match request.routed_to_pool {
                 Some(pool) => pool,
@@ -270,6 +275,7 @@ pub async fn approve(
         // parent's remaining capacity; a project grant raises the project ceiling
         // inside the pool reserved above.
         apply_ceiling(&mut tx, request.target, request.target_id, &request.requested).await?;
+        pools::course_limits::refresh_grant(&mut tx, binding, request.target_id, true).await?;
     }
     if request.kind == RequestKind::Credits {
         let amount = request
@@ -527,6 +533,7 @@ pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
             let granted = pools::Quantities::from_requested(&delta)?;
             match target.as_str() {
                 "project" => {
+                    let binding = pools::course_limits::lock_project(&mut tx, target_id).await?;
                     let current: Option<(String, String, i32, i32, i32)> = sqlx::query_as(
                         "SELECT cpu,memory,storage_gib,gpu,vm_count FROM resource.project_limits WHERE project_id=$1 FOR UPDATE",
                     )
@@ -573,6 +580,7 @@ pub async fn revert_expired_grants(pool: &PgPool) -> Result<u64, Error> {
                         )
                         .execute(&mut *tx)
                         .await?;
+                        pools::course_limits::refresh_grant(&mut tx, binding, target_id, false).await?;
                     }
                 }
                 "organization" | "course" => {

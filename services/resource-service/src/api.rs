@@ -121,6 +121,7 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/api/v1/admin/queues", get(crate::queues::admin_list))
         .route("/api/v1/admin/queues/{nodeGroup}", axum::routing::put(crate::queues::admin_put))
         .route("/api/v1/admin/project-limits/{projectId}", get(crate::limits::admin_get).put(crate::limits::admin_put))
+        .route("/api/v1/admin/course-limits/{courseId}", get(crate::pools::course_limits::read))
         .route("/api/v1/project-limits/{projectId}", get(crate::limits::member_get))
         // M9 resource governance.
         .route("/api/v1/pools", get(crate::pools::list))
