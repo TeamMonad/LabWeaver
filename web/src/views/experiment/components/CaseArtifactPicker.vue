@@ -1,6 +1,6 @@
 <template>
   <div class="lw-form private-cases">
-    <p class="lw-hint">只可选实验项目中的 cases.json。请先在仅教师可访问的项目中发布产物，保留到最后一次评测结束。不要把用例或答案写入实验说明。</p>
+    <p class="lw-hint">只可选实验项目中的非空 cases.json（不超过 2 MiB）。请先在仅教师可访问的项目中发布产物，保留到最后一次评测结束。不要把用例或答案写入实验说明。</p>
     <div class="lw-actions">
       <a :href="`/sandboxes?projectId=${encodeURIComponent(projectId)}`" target="_blank" rel="noopener">打开实验项目的 Sandbox</a>
       <button type="button" class="text-button small" :disabled="resources.kind === 'loading'" data-testid="cases-refresh" @click="loadResources">刷新资源与产物</button>
@@ -30,7 +30,7 @@
           </option>
         </select>
         <p v-if="selected" class="lw-hint">产物保留至 {{ formatTimestamp(selected.expiresAt) }}。{{ reason(selected) }}</p>
-        <p v-else-if="candidates.every(file => !!reason(file))" class="lw-hint" role="status">没有可选版本。请重新发布非空文件，且保留期限须晚于截止或迟交截止时间。</p>
+        <p v-else-if="candidates.every(file => !!reason(file))" class="lw-hint" role="status">没有可选版本。请重新发布不超过 2 MiB 的非空文件，保留期限须晚于截止或迟交截止时间。</p>
       </div>
     </template>
     <p v-if="error" :id="`${id}-error`" ref="message" tabindex="-1" role="alert" class="lw-form-error" data-testid="cases-error">{{ error }}</p>
@@ -67,6 +67,7 @@ function resourceLabel(resource: Resource) {
 }
 function reason(file: Artifact) {
   if (!(file.size > 0)) return '空文件，无法评分。'
+  if (file.size > 2 * 1024 * 1024) return '超过 2 MiB，请缩小文件后重新发布。'
   const expires = Date.parse(file.expiresAt)
   if (!(expires > Date.now())) return '产物已过期。'
   if (props.expiresAfter && expires <= Date.parse(props.expiresAfter)) return '保留期限不足，请延长至迟交截止或截止时间之后。'

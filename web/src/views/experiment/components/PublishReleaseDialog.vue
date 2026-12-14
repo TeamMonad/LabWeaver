@@ -45,7 +45,7 @@
           <legend>评分用例</legend>
           <label class="choice"><input v-model="form.privateCases" type="radio" name="cases" :value="false" data-testid="cases-default" /> 内置用例 · 两数之和</label>
           <label class="choice"><input v-model="form.privateCases" type="radio" name="cases" :value="true" data-testid="cases-private" /> 教师项目的私有用例</label>
-          <p class="lw-hint">{{ form.entry === 'solution.py' ? 'Python 程序通过命令行参数接收输入，私有用例使用 argv。' : 'C 和 C++ 程序从标准输入读取数据，私有用例使用 stdin。' }}</p>
+          <p class="lw-hint">{{ form.entry === 'solution.py' ? 'Python 程序通过命令行参数接收输入，每项私有用例的 argv 必须以 python3、solution.py 开头。' : 'C 和 C++ 程序从标准输入读取数据，每项私有用例必须填写 stdin。' }}</p>
           <CaseArtifactPicker v-if="form.privateCases" :key="`${projectId}:${form.entry}`" ref="casePicker" :project-id="projectId" :expires-after="toInstant(form.lateUntil || form.dueAt)" />
         </fieldset>
       </template>
@@ -84,7 +84,7 @@
           </select>
         </label>
       </div>
-      <details v-if="grader">
+      <details v-if="grader" ref="gradingOptions">
         <summary>评分环境与资源</summary>
         <div class="lw-form">
           <p class="lw-mono lw-hint">{{ grader.digest }}</p>
@@ -92,8 +92,13 @@
           <div v-else class="option-grid">
             <label class="lw-field"><span class="lw-field-label">CPU</span><input v-model.trim="form.cpu" class="text-input" name="cpu" data-testid="release-grader-cpu" /></label>
             <label class="lw-field"><span class="lw-field-label">内存</span><input v-model.trim="form.memory" class="text-input" name="memory" data-testid="release-grader-memory" /></label>
-            <label class="lw-field"><span class="lw-field-label">超时（秒）</span><input v-model.trim="form.timeout" class="text-input" name="timeout" inputmode="numeric" data-testid="release-grader-timeout" /></label>
+            <label class="lw-field" :for="`${id}-timeout`">
+              <span class="lw-field-label">总超时（{{ minimumTimeout }}–86400 秒）</span>
+              <input :id="`${id}-timeout`" ref="timeoutInput" v-model.trim="form.timeout" class="text-input" name="timeout" inputmode="numeric" required pattern="[0-9]+" :aria-invalid="!!timeoutError" :aria-describedby="timeoutError ? `${id}-timeout-hint ${id}-timeout-error` : `${id}-timeout-hint`" data-testid="release-grader-timeout" @input="timeoutError = ''" />
+            </label>
           </div>
+          <p v-if="!grader.xv6" :id="`${id}-timeout-hint`" class="lw-hint">总超时须覆盖每项用例的超时。{{ form.entry === 'solution.py' ? 'Python 单项默认 30 秒。' : 'C/C++ 编译需要 20 秒的超时额度。' }}</p>
+          <p v-if="timeoutError" :id="`${id}-timeout-error`" class="lw-form-error" role="alert" data-testid="timeout-error">{{ timeoutError }}</p>
         </div>
       </details>
       <fieldset class="options">
@@ -190,6 +195,11 @@ function defaults() {
   }
 }
 const form = reactive(defaults())
+const gradingOptions = ref<HTMLDetailsElement>()
+const timeoutInput = ref<HTMLInputElement>()
+const timeoutError = ref('')
+const minimumTimeout = computed(() => form.entry === 'solution.py' ? (form.privateCases ? 1 : 30) : 20)
+watch([minimumTimeout, () => form.image], () => { timeoutError.value = '' })
 async function loadImages() {
   loadingImages.value = true
   imagesError.value = null
@@ -238,7 +248,14 @@ async function submit() {
   if (!opensAt || !dueAt || (form.lateUntil && !lateUntil)) return invalid('请核对开放、截止时间，避免夏令时跳过或重复的时刻。')
   if (opensAt >= dueAt || (lateUntil && lateUntil <= dueAt)) return invalid('开放时间须早于截止时间，迟交截止须晚于截止时间。')
   if (!/^\d+$/.test(form.evalLimit) || Number(form.evalLimit) > 1000) return invalid('评测次数上限须为 0 至 1000 的整数。')
-  if (!xv6 && (!/^\d+$/.test(form.timeout) || Number(form.timeout) < 1 || Number(form.timeout) > 86400 || !validCpuQuantity(form.cpu) || !validMemoryQuantity(form.memory))) return invalid('请填写有效的 CPU（如 1）、内存（如 1Gi）和 1 至 86400 秒的超时。')
+  if (!xv6 && (!validCpuQuantity(form.cpu) || !validMemoryQuantity(form.memory))) return invalid('请填写有效的 CPU（如 1）和内存（如 1Gi）。')
+  if (!xv6 && (!/^\d+$/.test(form.timeout) || Number(form.timeout) < minimumTimeout.value || Number(form.timeout) > 86400)) {
+    timeoutError.value = `请填写 ${minimumTimeout.value} 至 86400 之间的整数秒。`
+    if (gradingOptions.value) gradingOptions.value.open = true
+    await nextTick()
+    timeoutInput.value?.focus()
+    return
+  }
   const source = xv6 ? 'student.c' : form.entry
   const argv = xv6 ? ['python3', '/opt/lw-xv6-grader.py'] : ['python3', '/opt/lw-grader.py']
   if (!xv6 && source !== 'solution.py') argv.push(source)
