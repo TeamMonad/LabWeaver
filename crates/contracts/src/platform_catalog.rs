@@ -248,7 +248,7 @@ pub const PLATFORM_ROUTES: &[PlatformRoute] = &[
     route!("updateSiteSettings", "put", "/api/v1/admin/site-settings", Some("UpdateSiteSettings"),
         "SiteSettings",
         200,
-        false,
+        true,
         false,
         false
     ),

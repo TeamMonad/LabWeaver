@@ -165,6 +165,61 @@ impl Fixture {
         Ok(body)
     }
 }
+#[tokio::test]
+async fn site_settings_concurrent_writes_and_guarded_idle_restore() -> TestResult {
+    postgres::run(|pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let path = "/api/v1/admin/site-settings";
+        let (status, original) = f.request(&f.admin, "GET", path, None, None, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK);
+        let revision = original["revision"].as_u64().ok_or("missing settings revision")?;
+        let mut body = json!({
+            "siteName": original["siteName"],
+            "footerContact": original["footerContact"],
+            "teacherClaimValues": original["teacherClaimValues"],
+            "courseIdleSeconds": 600
+        });
+        let put = |key, rev, body| f.request(&f.admin, "PUT", path, Some(key), rev, body);
+        assert_eq!(put("missing", None, body.clone()).await?.0, StatusCode::BAD_REQUEST);
+        assert_eq!(f.request(&f.a, "PUT", path, Some("denied"), Some(revision), body.clone()).await?.0, StatusCode::FORBIDDEN);
+        let (status, temporary) = put("temporary", Some(revision), body.clone()).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(temporary["courseIdleSeconds"], 600);
+        let temp_rev = temporary["revision"].as_u64().ok_or("missing temporary revision")?;
+        assert!(temp_rev > revision);
+        assert_eq!(put("temporary", Some(temp_rev), body.clone()).await?.1["diagnosticCode"], "idempotency_conflict");
+        let mut restore = body.clone();
+        restore["courseIdleSeconds"] = original["courseIdleSeconds"].clone();
+        let (status, restored) = put("restore", Some(temp_rev), restore.clone()).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(restored["courseIdleSeconds"], original["courseIdleSeconds"]);
+        let restored_rev = restored["revision"].as_u64().ok_or("missing restored revision")?;
+        assert!(restored_rev > temp_rev);
+        assert_eq!(put("temporary", Some(revision), body.clone()).await?.1, temporary);
+        assert_eq!(f.request(&f.admin, "GET", path, None, None, Value::Null).await?.1, restored);
+
+        // A non-editable flag must not invalidate a site settings snapshot.
+        sqlx::query("UPDATE platform.site_settings SET revision=revision+1 WHERE key='root_pool_configured'")
+            .execute(&pool).await?;
+        let (_, second) = put("second", Some(restored_rev), body.clone()).await?;
+        let current = second["revision"].as_u64().ok_or("missing second revision")?;
+        let mut competing = body.clone();
+        body["teacherClaimValues"] = json!(["faculty"]);
+        competing["teacherClaimValues"] = json!(["instructor"]);
+        let (a, b) = tokio::try_join!(
+            put("admin-a", Some(current), body),
+            put("admin-b", Some(current), competing)
+        )?;
+        let (winner, loser) = if a.0 == StatusCode::OK { (a,b) } else { (b,a) };
+        assert_eq!(winner.0, StatusCode::OK);
+        assert_eq!(loser.0, StatusCode::CONFLICT);
+        assert_eq!(loser.1["diagnosticCode"], "conflict");
+        assert_eq!(put("stale-restore", Some(current), restore).await?.0, StatusCode::CONFLICT);
+        assert_eq!(f.request(&f.admin, "GET", path, None, None, Value::Null).await?.1, winner.1);
+        Ok(())
+    }).await
+}
+
 async fn register_cluster(pool: &sqlx::PgPool) -> TestResult<Uuid> {
     let cluster = Uuid::now_v7();
     sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')").bind(cluster).bind(cluster.to_string()).execute(pool).await?;

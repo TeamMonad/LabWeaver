@@ -662,7 +662,14 @@ async fn update_site_settings(
     h: HeaderMap,
     MutationJson { typed, raw }: MutationJson<UpdateSiteSettings>,
 ) -> Result<Response, Error> {
-    change(&s, &a, &h, F::UpdateSiteSettings(typed), &raw).await
+    if h.get_all(http::header::IF_MATCH).iter().count() != 1 {
+        return Err(Error::invalid("A single If-Match revision is required"));
+    }
+    let update = F::UpdateSiteSettings {
+        revision: revision(&h)?,
+        body: typed,
+    };
+    change(&s, &a, &h, update, &raw).await
 }
 async fn create_feedback(
     State(s): S,

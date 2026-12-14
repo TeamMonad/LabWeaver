@@ -8,7 +8,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use contracts::{
-    OperationId,
+    OperationId, Revision,
     platform::{
         AddSshKey, CreateFeedback, Feedback, FeedbackCategory, FeedbackQuery, FeedbackStatus,
         ListQuery, LogoContentType, Me, MeOrganization, Page, ResolveFeedback, Site, SiteSettings,
@@ -154,10 +154,15 @@ pub(crate) async fn delete_ssh_key(
     }
     Ok(object_result(id, json!({"id":id,"deleted":true}), 200))
 }
-async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
-    let rows: Vec<(String, Value, i64)> = sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('site_name','footer_contact','teacher_claim_values','logo','course_idle_seconds')")
-        .fetch_all(pool).await?;
+async fn settings<'e>(db: impl sqlx::Executor<'e, Database = Postgres>) -> Result<SiteSettings, Error> {
+    // One statement gives the values and their versions the same MVCC snapshot.
+    // The logo URL needs presence and revision, never the uploaded bytes.
+    let rows: Vec<(String, Value, i64)> = sqlx::query_as(
+        "SELECT key, CASE WHEN key='logo' AND value<>'null'::jsonb THEN 'true'::jsonb ELSE value END, revision \
+         FROM platform.site_settings WHERE key IN ('site_name','footer_contact','teacher_claim_values','logo','course_idle_seconds')",
+    ).fetch_all(db).await?;
     let mut site = SiteSettings {
+        revision: settings_revision(rows.iter().map(|(_, _, version)| *version))?,
         course_idle_seconds: 3600,
         site_name: "LabWeaver".into(),
         footer_contact: String::new(),
@@ -183,6 +188,13 @@ async fn settings(pool: &PgPool) -> Result<SiteSettings, Error> {
         }
     }
     Ok(site)
+}
+// Every changed row advances independently, even when logo becomes JSON null.
+fn settings_revision(mut versions: impl Iterator<Item = i64>) -> Result<Revision, Error> {
+    let sum = versions.try_fold(1_u64, |sum, version| {
+        sum.checked_add(u64::try_from(version).ok()?)
+    }).ok_or_else(|| Error::invalid("Invalid site settings revision"))?;
+    Revision::new(sum).map_err(|_| Error::invalid("Invalid site settings revision"))
 }
 pub async fn site(pool: &PgPool) -> Result<Site, Error> {
     let s = settings(pool).await?;
@@ -228,6 +240,7 @@ fn text_setting(value: &str, max: usize, name: &str, required: bool) -> Result<S
 }
 pub(crate) async fn update_site(
     tx: &mut Transaction<'_, Postgres>,
+    revision: u64,
     body: UpdateSiteSettings,
     operation: OperationId,
 ) -> Result<ChangeResult, Error> {
@@ -296,31 +309,33 @@ pub(crate) async fn update_site(
         }
         values.push(("course_idle_seconds", json!(seconds)));
     }
+    // Serialize before taking the comparison snapshot, including first inserts.
+    // The mutation store has already resolved authorized idempotent replays.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('platform.site_settings'))")
+        .execute(&mut **tx).await?;
+    if settings(&mut **tx).await?.revision.get() != revision {
+        return Err(Error::conflict("Site settings changed; reload before saving"));
+    }
     for (key, value) in values {
         sqlx::query("INSERT INTO platform.site_settings(key,value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,revision=platform.site_settings.revision+1,updated_at=now() WHERE platform.site_settings.value IS DISTINCT FROM EXCLUDED.value")
             .bind(key).bind(value).execute(&mut **tx).await?;
     }
-    let rows: Vec<(String, Value, i64)> =
-        sqlx::query_as("SELECT key,value,revision FROM platform.site_settings WHERE key IN ('logo','course_idle_seconds')")
-            .fetch_all(&mut **tx)
-            .await?;
-    let course_idle_seconds = rows.iter().find(|(key, _, _)| key == "course_idle_seconds")
-        .map(|(_, value, _)| <u32 as serde::Deserialize>::deserialize(value)).transpose()?.unwrap_or(3600);
-    let logo_url = rows
-        .iter()
-        .find(|(key, v, _)| key == "logo" && !v.is_null())
-        .map(|(_, _, revision)| format!("/api/v1/site/logo?v={revision}"));
-    Ok(object_result(
-        operation.as_uuid(),
-        json!(SiteSettings {
-            site_name: name,
-            course_idle_seconds,
-            footer_contact: footer,
-            teacher_claim_values: teacher,
-            logo_url,
-        }),
-        200,
-    ))
+    let saved = settings(&mut **tx).await?;
+    Ok(object_result(operation.as_uuid(), json!(saved), 200))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_a_lower_version_row_invalidates_the_snapshot() -> Result<(), Error> {
+        let original = settings_revision([12, 1, 1, 1, 2].into_iter())?;
+        let changed = settings_revision([12, 1, 2, 1, 2].into_iter())?;
+        let restored = settings_revision([12, 1, 3, 1, 2].into_iter())?;
+        assert!(original < changed && changed < restored);
+        Ok(())
+    }
 }
 macro_rules! reporter_columns {
     () => {
