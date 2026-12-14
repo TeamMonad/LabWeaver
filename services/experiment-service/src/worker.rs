@@ -1,6 +1,6 @@
 use crate::{Error, client::Clients, store::Store, validation};
 use contracts::{
-    experiment::{EvaluationResult, PublishRelease},
+    experiment::{EvaluationResult, PublishRelease, TestStatus, Verdict},
     resource::{Artifact, CreateResource, OwnerService, Page, ResourceKind, ResourceOwner},
 };
 use http::Method;
@@ -54,16 +54,44 @@ fn failure_status(reason: &str) -> &'static str {
         _ => "infrastructure_failed",
     }
 }
-fn verified_result(artifact: &Artifact, bytes: &[u8]) -> Result<EvaluationResult, Error> {
+#[derive(Debug)]
+enum VerifiedResult {
+    Grade(EvaluationResult),
+    Review(EvaluationResult),
+}
+fn evidence_marker(text: &str) -> bool {
+    text == "invalidEvidence" || text.starts_with("invalidEvidence:")
+}
+fn route_outcome(result: &EvaluationResult) -> bool {
+    let [test] = result.tests.as_slice() else {
+        return false;
+    };
+    test.name == "static_route"
+        && result.score.max == "100"
+        && matches!(
+            (&result.verdict, &test.status, result.score.earned.as_str()),
+            (&Verdict::Accepted, &TestStatus::Passed, "100")
+                | (&Verdict::WrongAnswer, &TestStatus::Failed, "0")
+        )
+}
+fn verified_result(artifact: &Artifact, bytes: &[u8], probe: bool) -> Result<VerifiedResult, Error> {
     if bytes.len() as u64 != artifact.size
         || persistence::Sha256Digest::of_bytes(bytes).to_string() != artifact.sha256
     {
         return Err(protocol_failed("Grader result size or checksum mismatch"));
     }
-    let result = contracts::parse_strict_json(bytes)
+    let result: EvaluationResult = contracts::parse_strict_json(bytes)
         .map_err(|_| protocol_failed("Missing or malformed result JSON"))?;
+    if evidence_marker(&result.feedback)
+        || result.tests.is_empty()
+        || result.tests.iter().any(|test| test.feedback.as_deref().is_some_and(evidence_marker))
+        || (probe && !route_outcome(&result))
+        || validation::decimal(&result.score.max).is_ok_and(|max| max.is_zero())
+    {
+        return Ok(VerifiedResult::Review(result));
+    }
     validation::result(&result).map_err(|_| protocol_failed("Invalid grader result"))?;
-    Ok(result)
+    Ok(VerifiedResult::Grade(result))
 }
 struct Claimed {
     op: Uuid,
@@ -82,6 +110,9 @@ impl Store {
         }
         if let Err(error) = self.sync_projects(c, None).await {
             tracing::error!(event = "experiment.membership_sync.pending", diagnostic_code = error.code);
+        }
+        if let Err(error) = self.notify_reviews(c).await {
+            tracing::error!(event = "experiment.review_notification.pending", diagnostic_code = error.code);
         }
         self.expire_previews().await?;
         let lease = Uuid::now_v7();
@@ -122,7 +153,7 @@ impl Store {
                 let status = if work.kind == "evaluate" {
                     match value["status"].as_str() {
                         Some("cancelled") => "cancelled",
-                        Some("infrastructure_failed" | "runtime_failed" | "timed_out") => "failed",
+                        Some("infrastructure_failed" | "runtime_failed" | "timed_out" | "manual_review") => "failed",
                         _ => "succeeded",
                     }
                 } else {
@@ -131,6 +162,14 @@ impl Store {
                 self.finish(&work, status, value).await?;
             }
             Ok(None) => self.release(&work).await?,
+            Err(e) if work.kind == "evaluate"
+                && (matches!(e.code.as_str(), "invalid_evidence" | "protocol_failed")
+                    || (work.payload["graderTemplate"] == "vm_probe"
+                        && (!e.status.is_server_error() || e.code == "capability_unavailable"))) =>
+            {
+                let result = self.require_review(work.id, None).await?;
+                self.finish(&work, "failed", result).await?;
+            }
             Err(e) if e.status.is_server_error() && e.code != "capability_unavailable" => {
                 self.release(&work).await?;
                 return Err(e);
@@ -290,7 +329,10 @@ impl Store {
     }
     async fn evaluation_tick(&self, c: &Clients, w: &mut Claimed) -> Result<Option<Value>, Error> {
         let row = sqlx::query(
-            "SELECT cancel_requested,status,result,diagnostic_code FROM experiment.evaluation_attempts WHERE id=$1",
+            "SELECT e.cancel_requested,e.status,e.diagnostic_code,r.routing_approved,
+                    COALESCE(r.snapshot->>'graderTemplate',r.grader_template) AS grader_template
+             FROM experiment.evaluation_attempts e JOIN experiment.releases r ON r.id=e.target_release_id
+             WHERE e.id=$1",
         )
         .bind(w.id)
         .fetch_one(&self.pool)
@@ -298,13 +340,30 @@ impl Store {
         let status: String = row.try_get("status")?;
         if !["accepted", "queued", "running", "cancelling"].contains(&status.as_str()) {
             return Ok(Some(
-                json!({"attemptId":w.id,"status":status,"result":row.try_get::<Option<Value>,_>("result")?,"diagnosticCode":row.try_get::<Option<String>,_>("diagnostic_code")?}),
+                json!({"attemptId":w.id,"status":status,"diagnosticCode":row.try_get::<Option<String>,_>("diagnostic_code")?}),
             ));
         }
         if row.try_get::<bool, _>("cancel_requested")? && w.payload["resourceOperationId"].is_null()
         {
             sqlx::query("UPDATE experiment.evaluation_attempts SET status='cancelled',diagnostic_code='cancelled' WHERE id=$1").bind(w.id).execute(&self.pool).await?;
             return Ok(Some(json!({"attemptId":w.id,"status":"cancelled"})));
+        }
+        let template: Option<&str> = row.try_get("grader_template")?;
+        let probe = template == Some("vm_probe");
+        if w.payload["graderTemplate"].as_str().is_some_and(|requested| Some(requested) != template) {
+            return Ok(Some(self.require_review(w.id, None).await?));
+        }
+        if probe && (!row.try_get::<bool, _>("routing_approved")?
+            || w.payload["routingSample"] != true
+            || w.payload["workspaceId"].is_null())
+        {
+            return Ok(Some(self.require_review(w.id, None).await?));
+        }
+        // In-flight commands created before the release preflight have no
+        // template discriminator. Recover it from the immutable target release.
+        if w.payload["graderTemplate"].is_null() {
+            w.payload["graderTemplate"] = json!(template);
+            self.save_payload(w).await?;
         }
         if w.payload["resourceOperationId"].is_null() {
             let request: CreateResource =
@@ -358,13 +417,22 @@ impl Store {
         let observation = resource.observation.as_ref();
         let phase = observation.and_then(|task| task.phase.as_deref());
         match phase {
-            Some("succeeded") => {}
+            Some("succeeded") => {
+                if probe && observation.and_then(|o| o.reason.as_deref()) != Some("VerifiedEvidence") {
+                    return Ok(Some(self.require_review(w.id, None).await?));
+                }
+            }
             Some("failed" | "cancelled") => {
                 let reason = if phase == Some("cancelled") {
                     "Cancelled"
                 } else {
                     observation.and_then(|task| task.reason.as_deref()).unwrap_or("JobFailed")
                 };
+                if matches!(reason, "invalid_evidence" | "protocol_failed")
+                    || (probe && reason != "Cancelled")
+                {
+                    return Ok(Some(self.require_review(w.id, None).await?));
+                }
                 let status = failure_status(reason);
                 sqlx::query("UPDATE experiment.evaluation_attempts SET status=$2,diagnostic_code=$3 WHERE id=$1")
                     .bind(w.id).bind(status).bind(reason).execute(&self.pool).await?;
@@ -423,10 +491,74 @@ impl Store {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let result = verified_result(artifact, &bytes)?;
-        sqlx::query("UPDATE experiment.evaluation_attempts SET status='valid',result=$2,diagnostic_code=NULL WHERE id=$1")
+        let result = match verified_result(artifact, &bytes, probe)? {
+            VerifiedResult::Review(report) => {
+                return Ok(Some(self.require_review(w.id, Some(report)).await?));
+            }
+            VerifiedResult::Grade(result) => result,
+        };
+        sqlx::query("UPDATE experiment.evaluation_attempts SET status='valid',result=$2,diagnostic_code=NULL WHERE id=$1 AND status IN ('accepted','queued','running','cancelling')")
             .bind(w.id).bind(sqlx::types::Json(result)).execute(&self.pool).await?;
         Ok(Some(json!({"attemptId":w.id,"status":"valid"})))
+    }
+    async fn require_review(&self, attempt: Uuid, report: Option<EvaluationResult>) -> Result<Value, Error> {
+        // Keep the untrusted report outside the public result. One statement
+        // also durably queues notifications for both migrated and new attempts.
+        sqlx::query(
+            "WITH rejected AS (
+                UPDATE experiment.evaluation_attempts SET status='manual_review',result=NULL,
+                    diagnostic_code='invalid_evidence',published_at=NULL
+                WHERE id=$1 AND status IN ('accepted','queued','running','cancelling') RETURNING id
+             ) INSERT INTO experiment.evidence_reviews(attempt_id,original_result)
+               SELECT id,$2 FROM rejected",
+        ).bind(attempt).bind(report.map(sqlx::types::Json)).execute(&self.pool).await?;
+        Ok(json!({"attemptId":attempt,"status":"manual_review","diagnosticCode":"invalid_evidence"}))
+    }
+    async fn notify_reviews(&self, clients: &Clients) -> Result<(), Error> {
+        // Resolve current membership and section coverage at delivery, not from
+        // the original command. No grade or private evidence belongs in a notice.
+        let pending: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT e.id,r.lab_id,e.status FROM experiment.evidence_reviews v
+             JOIN experiment.evaluation_attempts e ON e.id=v.attempt_id
+             JOIN experiment.releases r ON r.id=e.source_release_id
+             WHERE v.notified_status IS DISTINCT FROM e.status
+               AND e.status IN ('manual_review','manually_graded')
+             ORDER BY v.recorded_at,e.id LIMIT 5",
+        ).fetch_all(&self.pool).await?;
+        for (id, lab, status) in pending {
+            let recipients: Vec<(String,String)> = sqlx::query_as(
+                "SELECT m.issuer,m.subject_id FROM experiment.evaluation_attempts e
+                 JOIN experiment.submissions s ON s.id=e.submission_id
+                 JOIN experiment.assignments a ON a.id=s.assignment_id
+                 JOIN experiment.releases r ON r.id=e.source_release_id
+                 JOIN experiment.labs l ON l.id=r.lab_id
+                 JOIN experiment.courses c ON c.id=l.course_id AND c.archived_at IS NULL
+                 JOIN experiment.course_memberships m ON m.course_id=c.id
+                 WHERE e.id=$1 AND e.status=$2 AND NOT a.preview AND
+                    (experiment.teaches(c.id,m.issuer,m.subject_id,a.subject_issuer,a.subject_id,a.group_id,false)
+                    OR experiment.owns_submission(c.id,m.issuer,m.subject_id,a.subject_issuer,a.subject_id,a.group_id))",
+            ).bind(id).bind(&status).fetch_all(&self.pool).await?;
+            let (title, body) = if status == "manual_review" {
+                ("实验评测待人工复核", "评测证据无效，未计入自动成绩。请由负责教师或助教复核，无需重复提交。")
+            } else {
+                ("实验评测已人工复核", "教师或助教已完成复核，成绩按课程发布规则显示。")
+            };
+            for (issuer, subject) in recipients {
+                let recipient = persistence::Sha256Digest::of_canonical(&(&issuer, &subject))
+                    .map_err(|_| Error::invalid("Invalid notification identity"))?;
+                clients.notify(&json!({
+                    "issuer":issuer,"subject":subject,"kind":"experiment.evidence_review",
+                    "title":title,"body":body,"email":false,
+                    "link":format!("/experiments/evaluations/{id}?experimentId={lab}"),
+                    "dedupeKey":format!("experiment.review:{id}:{status}:{recipient}")
+                })).await?;
+            }
+            sqlx::query(
+                "UPDATE experiment.evidence_reviews v SET notified_status=$2
+                 FROM experiment.evaluation_attempts e WHERE v.attempt_id=$1 AND e.id=v.attempt_id AND e.status=$2",
+            ).bind(id).bind(status).execute(&self.pool).await?;
+        }
+        Ok(())
     }
     async fn save_payload(&self, w: &Claimed) -> Result<(), Error> {
         let n=sqlx::query("UPDATE experiment.commands SET payload=$3 WHERE operation_id=$1 AND lease_token=$2 AND lease_until>now()").bind(w.op).bind(w.lease).bind(&w.payload).execute(&self.pool).await?.rows_affected();
@@ -703,18 +835,32 @@ mod tests {
             expires_at: "2026-01-08T00:00:00.000Z".parse()?,
             download_url: String::new(),
         };
-        assert_eq!(verified_result(&artifact, bytes)?.score.earned, "0");
+        assert!(matches!(verified_result(&artifact, bytes, false)?, VerifiedResult::Grade(r) if r.score.earned=="0"));
+        for (feedback, test_feedback, outcome, valid) in [
+            ("route observed", "", "passed", true),
+            ("invalidEvidence: no key", "", "passed", false),
+            ("seems valid", "invalidEvidence: unavailable", "passed", false),
+            ("route observed", "", "skipped", false),
+            ("route observed", "", "failed", false),
+        ] {
+            let report = serde_json::to_vec(&json!({"version":"1","verdict":"accepted",
+                "score":{"earned":"100","max":"100"},"tests":[{"name":"static_route","status":outcome,"feedback":test_feedback}],
+                "artifacts":[],"feedback":feedback}))?;
+            let mut checked = artifact.clone();
+            checked.size = report.len() as u64;
+            checked.sha256 = persistence::Sha256Digest::of_bytes(&report).to_string();
+            assert_eq!(matches!(verified_result(&checked, &report, true)?, VerifiedResult::Grade(_)), valid);
+        }
         let mut tampered = *bytes;
         let at = tampered.iter().position(|c| *c == b'0').unwrap();
         tampered[at] = b'9';
-        assert_eq!(verified_result(&artifact, &tampered).unwrap_err().code, "protocol_failed");
+        assert_eq!(verified_result(&artifact, &tampered, false).unwrap_err().code, "protocol_failed");
         let invalid = b"{}";
         artifact.size = invalid.len() as u64;
         artifact.sha256 = persistence::Sha256Digest::of_bytes(invalid).to_string();
-        assert_eq!(verified_result(&artifact, invalid).unwrap_err().code, "protocol_failed");
+        assert_eq!(verified_result(&artifact, invalid, false).unwrap_err().code, "protocol_failed");
         assert_eq!(failure_status("DeadlineExceeded"), "timed_out");
         assert_eq!(failure_status("OOMKilled"), "runtime_failed");
-        assert_eq!(failure_status("protocol_failed"), "infrastructure_failed");
         Ok(())
     }
 }

@@ -234,24 +234,33 @@ async fn dispatch(
         body = create_course_body(&s, actor, &key, body).await?;
     }
     if route.id == "experimentPublishRelease" {
-        let release: contracts::experiment::PublishRelease = serde_json::from_value(body.clone())?;
+        let release = <contracts::experiment::PublishRelease as serde::Deserialize>::deserialize(&body)?;
         crate::validation::release(&release)?;
-        if !release.materials.is_empty() {
-            let project = s.store.publish_project(actor, id.ok_or_else(Error::not_found)?).await?;
-            for material in release.materials {
-                let artifact = s.clients.resources.artifact(
-                    material, resource_client::Authorization::Caller(caller),
-                ).await?;
-                if artifact.project_id != project || artifact.artifact_id != material {
-                    return Err(Error::not_found());
-                }
-                if artifact.size == 0 || (release.grader_template == contracts::experiment::GraderTemplate::IoCases
-                    && artifact.name != "cases.json")
-                {
-                    return Err(Error::invalid("Expected a nonempty grader material; IO cases require cases.json"));
-                }
-            }
+        let project_id = s.store.publish_project(actor, id.ok_or_else(Error::not_found)?).await?;
+        let check = contracts::experiment::GraderCheck {
+            project_id,
+            template_version_id: release.template_version_id,
+            grader_template: release.grader_template,
+            grader: release.grader,
+            materials: release.materials,
+            valid_through: release.late_until.unwrap_or(release.due_at),
+        };
+        let response = s.clients.resources.request(
+            http::Method::POST,
+            contracts::experiment::VALIDATE_GRADER,
+            resource_client::Authorization::Caller(caller),
+        ).await?.json(&check).send().await.map_err(|_| crate::downstream())?;
+        if response.status() != StatusCode::NO_CONTENT {
+            Clients::decode::<Value>(response).await?;
+            return Err(crate::downstream());
         }
+        let response = s.store.commit_change(
+            actor, route, id, None, &key, &body, Some(project_id),
+        ).await?;
+        return Ok((
+            StatusCode::from_u16(response.status).map_err(|_| crate::downstream())?,
+            Json(response.body),
+        ).into_response());
     }
     if route.id == "experimentCreateAssignment" {
         let mut b: contracts::experiment::CreateAssignment = serde_json::from_value(body.clone())?;

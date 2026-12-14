@@ -45,7 +45,7 @@ fn result(earned: &str) -> EvaluationResult {
 }
 fn release() -> TestResult<PublishRelease> {
     Ok(serde_json::from_value(
-        json!({"title":"Arithmetic","instructions":"Implement solution.py","materials":[],"templateVersionId":Uuid::now_v7(),"assignmentMode":"individual","opensAt":"2026-01-01T00:00:00.000Z","dueAt":"2026-02-01T00:00:00.000Z","lateUntil":"2026-02-03T00:00:00.000Z","piEnabled":true,"piModelSettings":{"provider":"openai","baseUrl":null,"model":"configured"},"grader":{"image":format!("example/grader@sha256:{}","a".repeat(64)),"argv":["python3","/opt/lw-grader.py"],"resources":{"cpu":"1","memory":"1Gi","gpu":null},"timeoutSeconds":60,"inputPaths":["solution.py"],"resultPath":"result.json"}}),
+        json!({"title":"Arithmetic","instructions":"Implement solution.py","materials":[],"templateVersionId":Uuid::now_v7(),"assignmentMode":"individual","opensAt":"2026-01-01T00:00:00.000Z","dueAt":"2026-02-01T00:00:00.000Z","lateUntil":"2026-02-03T00:00:00.000Z","piEnabled":true,"piModelSettings":{"provider":"openai","baseUrl":null,"model":"configured"},"graderTemplate":"io_cases","grader":{"image":format!("example/grader-reference@sha256:{}","a".repeat(64)),"argv":["python3","/opt/lw-grader.py"],"resources":{"cpu":"1","memory":"1Gi","gpu":null},"timeoutSeconds":60,"inputPaths":["solution.py"],"resultPath":"result.json"}}),
     )?)
 }
 #[test]
@@ -350,6 +350,74 @@ async fn course_release_masks_every_grade_read_and_exports_the_adjusted_total() 
         assert_eq!(immediate["items"][0]["released"], true);
         assert!(f.store.change(&teacher, publish, Some(f.experiment),
             None, "immediate-only", &Value::Null).await.is_err());
+        Ok(())
+    }).await
+}
+
+#[test]
+fn release_rejects_custom_shell_and_teacher_supplied_vm_credentials() -> TestResult {
+    use contracts::experiment::GraderTemplate;
+    let mut r = release()?;
+    r.grader_template = GraderTemplate::Custom;
+    assert!(validation::release(&r).is_err());
+    r.grader_template = GraderTemplate::VmProbe;
+    r.grader.argv = vec!["python3".into(), "/opt/lw-probe.py".into()];
+    r.grader.input_paths = vec!["report.txt".into()];
+    r.materials.push(Uuid::from_u128(9));
+    assert!(validation::release(&r).is_err());
+    r.materials.clear();
+    r.grader.argv.push("host".into());
+    assert!(validation::release(&r).is_err());
+    r.grader_template = GraderTemplate::ScriptTests;
+    r.grader.argv = vec!["python3".into(), "/opt/lw-xv6-grader.py".into()];
+    r.grader.input_paths = vec!["student.c".into()];
+    validation::release(&r)?;
+    r.grader.input_paths.push("test.sh".into());
+    assert!(validation::release(&r).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn evidence_review_has_no_score_until_staff_review_and_publication() -> TestResult {
+    postgres::run(|pool| async move {
+        let mut student = signed_student("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
+        let teacher = signed_student("LABWEAVER_TEST_USER_B_TOKEN_FILE").await?;
+        let f = fixture(pool, &student, &teacher).await?;
+        student.visible_projects.push(f.project);
+        student.writable_projects.push(f.project);
+        sqlx::query("UPDATE experiment.course_memberships SET role='teacher' WHERE course_id=$1 AND issuer=$2 AND subject_id=$3")
+            .bind(f.course).bind(&teacher.issuer).bind(&teacher.subject).execute(&f.store.pool).await?;
+        let sub = submission(&f, 1000, false).await?;
+        let id = attempt(&f, sub, None, 1010).await?;
+        sqlx::query("UPDATE experiment.evaluation_attempts SET status='manual_review',diagnostic_code='invalid_evidence' WHERE id=$1")
+            .bind(id).execute(&f.store.pool).await?;
+        let current = grade(&f).await?;
+        assert!(current["score"].is_null() && current["attempt_id"].is_null());
+        assert_eq!(current["pending"], true);
+        let adjust = route("experimentAdjustGrade");
+        let body = json!({"reason":"Verified routing exercise in class","earned":"7.125","max":"8"});
+        assert!(f.store.change(&student, adjust, Some(f.experiment), Some(id), "student", &body).await.is_err());
+        let first = f.store.change(&teacher, adjust, Some(f.experiment), Some(id), "review", &body).await?;
+        assert!(first.body["previousGrade"].is_null());
+        assert_eq!(first.body["max"], "8");
+        assert_eq!(grade(&f).await?["pending"], false);
+        let q = ListQuery::default();
+        let review = f.store.read(&teacher, "evaluations", Some(id), None, &q).await?;
+        assert_eq!(review["experimentId"], json!(f.experiment));
+        assert_eq!(review["status"], "manually_graded");
+        assert!(review["result"].is_null());
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert!(grades["items"][0]["score"].is_null());
+        f.store.change(&teacher, route("experimentReleaseGrades"), Some(f.experiment), None, "publish", &Value::Null).await?;
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert_eq!(grades["items"][0]["score"], json!({"earned":"7.125","max":"8"}));
+        assert!(f.store.change(&teacher, adjust, Some(f.experiment), Some(id), "rebase",
+            &json!({"earned":"9","max":"10","reason":"New scale"})).await.is_err());
+        let next = f.store.change(&teacher, adjust, Some(f.experiment), Some(id), "revise",
+            &json!({"earned":"7.5","reason":"Additional work verified"})).await?;
+        assert_eq!(next.body["previousGrade"], json!({"earned":"7.125","max":"8"}));
+        let grades = f.store.read(&student, "grades", None, Some(f.experiment), &q).await?;
+        assert!(grades["items"][0]["score"].is_null());
         Ok(())
     }).await
 }

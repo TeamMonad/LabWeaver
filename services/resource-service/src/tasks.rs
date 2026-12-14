@@ -48,6 +48,7 @@ pub(crate) const MAX_RESULT_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(test)]
 mod evaluation_tests;
 pub(crate) mod export;
+pub(crate) mod graders;
 pub const PROJECTED_KINDS: [&str; 3] = ["Job", "Workload", "Pod"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,7 +191,7 @@ async fn input_rows(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
-        "SELECT a.id,a.name,a.size,a.sha256,a.source_resource_id,a.object_key,a.object_version,l.owner_id,l.owner_service, \
+        "SELECT a.id,a.name,a.size,a.sha256,a.expires_at,a.media_type,a.source_resource_id,a.object_key,a.object_version,l.owner_id,l.owner_service, \
          o.request->>'experimentSubmissionId' AS submission \
          FROM unnest($1::uuid[]) WITH ORDINALITY AS i(id,n) \
          JOIN resource.artifacts a ON a.id=i.id \
@@ -218,44 +219,6 @@ fn input_artifact(row: &sqlx::postgres::PgRow, path: String) -> Result<InputArti
         sha256: row.try_get("sha256")?,
     })
 }
-fn approved_grader(
-    images: &[crate::settings::BuiltinImage],
-    spec: &TaskSpec,
-    materials: &[InputArtifact],
-) -> Result<(), Error> {
-    let approved = images.iter().find(|image| {
-        image.kind == ImageKind::Container
-            && matches!(image.name.as_str(), "grader-reference" | "grader-templates")
-            && image.reference == spec.image
-    });
-    let Some(image) = approved else {
-        return Err(Error::unprocessable(
-            "invalid_argument",
-            "Grader digest is not approved in this deployment; publish a release with an approved image",
-        ));
-    };
-    // The argv is executed as root by the trusted supervisor. Approving the
-    // image alone must not authorize a shell, python -c or a student script.
-    let valid = match image.name.as_str() {
-        "grader-reference" => {
-            (spec.argv == ["python3", "/opt/lw-grader.py"]
-                || spec.argv == ["python3", "/opt/lw-grader.py", "main.c"]
-                || spec.argv == ["python3", "/opt/lw-grader.py", "main.cpp"])
-                && (materials.is_empty()
-                    || matches!(materials, [file] if file.path == "cases.json"))
-        }
-        "grader-templates" => {
-            spec.argv == ["python3", "/opt/lw-probe.py"]
-                && spec.output_paths == ["result.json"]
-                && matches!(materials, [file] if file.path == "probe.json")
-        }
-        _ => false,
-    };
-    if !valid || !spec.env.is_empty() {
-        return Err(Error::invalid("Unapproved grader command, environment or private materials"));
-    }
-    Ok(())
-}
 async fn evaluation_spec(
     s: &ApiState,
     actor: &Actor,
@@ -275,9 +238,12 @@ async fn evaluation_spec(
     if spec.resources.gpu.is_some() {
         return Err(Error::capability(GPU_UNAVAILABLE));
     }
-    if !(1..=100).contains(&spec.input_artifacts.len()) || evaluation.materials.len() > 1 {
-        return Err(Error::invalid("Invalid submission or grader material count"));
+    let template = contracts::experiment::GraderTemplate::deserialize(&intent["graderTemplate"])?;
+    if template == contracts::experiment::GraderTemplate::VmProbe && intent["routingSample"] != true {
+        return Err(Error::unprocessable("invalid_evidence", "Unapproved VM evaluation"));
     }
+    let builtin = graders::approved_task(&s.platform.builtin_images, template, &spec)?;
+    graders::ready(&s.store.pool, builtin, &spec.image).await?;
     let source = fact_id(&intent["resourceId"])?;
     let submission = fact_id(&intent["submissionId"])?.to_string();
     let ids: Vec<_> = spec.input_artifacts.iter().map(|i| i.artifact_id).collect();
@@ -285,6 +251,9 @@ async fn evaluation_spec(
     for (row, input) in rows.iter().zip(&spec.input_artifacts) {
         if row.try_get::<Uuid, _>("source_resource_id")? != source
             || row.try_get::<Option<&str>, _>("submission")? != Some(submission.as_str())
+            || (template == contracts::experiment::GraderTemplate::VmProbe
+                && (row.try_get::<&str, _>("owner_service")? != "workspace"
+                    || row.try_get::<Uuid, _>("owner_id")? != fact_id(&intent["workspaceId"])?))
             || row.try_get::<&str, _>("name")? != input.path
             || row.try_get::<&str, _>("sha256")? != input.sha256
             || u64::try_from(row.try_get::<i64, _>("size")?).ok() != Some(input.size)
@@ -298,18 +267,10 @@ async fn evaluation_spec(
         None
     } else {
         let project_id = fact_id(&intent["materialProjectId"])?;
-        let files = input_rows(&s.store.pool, project_id, &evaluation.materials)
-            .await?
-            .iter()
-            .map(|row| input_artifact(row, row.try_get("name")?))
-            .collect::<Result<_, Error>>()?;
-        Some(PrivateMaterials { project_id, files })
+        let rows = input_rows(&s.store.pool, project_id, &evaluation.materials).await?;
+        let file = graders::private_cases(&rows[0])?;
+        Some(PrivateMaterials { project_id, files: vec![file] })
     };
-    approved_grader(
-        &s.platform.builtin_images,
-        &spec,
-        materials.as_ref().map_or(&[], |m| m.files.as_slice()),
-    )?;
     Ok(AuthorizedTask {
         spec,
         class: TaskClass::Batch,
