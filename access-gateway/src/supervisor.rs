@@ -53,21 +53,32 @@ pub fn consent_exempt(path: &str) -> bool {
         )
         || path.starts_with("/api/v1/policies/")
 }
-pub struct ConsentCache(moka::sync::Cache<Uuid, (bool, Instant)>);
+/// Presence means Supervisor confirmed consent for this issuer and subject.
+/// A refusal can race acceptance on any replica, so it is never cached.
+pub struct ConsentCache(moka::sync::Cache<Uuid, Instant>);
 impl Default for ConsentCache {
     fn default() -> Self {
         Self(moka::sync::Cache::new(65_536))
     }
 }
 impl ConsentCache {
-    fn get(&self, key: Uuid, ttl: Duration) -> Option<bool> {
-        self.0
-            .get(&key)
-            .filter(|(_, at)| at.elapsed() < ttl)
-            .map(|(accepted, _)| accepted)
-    }
-    fn put(&self, key: Uuid, accepted: bool, _ttl: Duration) {
-        self.0.insert(key, (accepted, Instant::now()));
+    async fn accepted(
+        &self,
+        issuer: &str,
+        subject: &str,
+        ttl: Duration,
+        check: impl Future<Output = Result<bool, Error>>,
+    ) -> Result<bool, Error> {
+        let key = store::actor_id(issuer, subject);
+        if self.0.get(&key).is_some_and(|at| at.elapsed() < ttl) {
+            return Ok(true);
+        }
+        let started = Instant::now();
+        let accepted = check.await?;
+        if accepted {
+            self.0.insert(key, started);
+        }
+        Ok(accepted)
     }
     pub fn forget(&self, issuer: &str, subject: &str) {
         self.0.invalidate(&store::actor_id(issuer, subject));
@@ -96,7 +107,8 @@ pub async fn require_consent(app: &App, path: &str, identity: &Identity) -> Resu
     let accepted = if disabled || consent_exempt(path) {
         None
     } else {
-        Some(accepted(app, issuer, subject).await?)
+        let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
+        Some(app.consent.accepted(issuer, subject, ttl, fetch_consent(app, issuer, subject)).await?)
     };
     match verdict(disabled, accepted) {
         Verdict::Allow => Ok(()),
@@ -138,16 +150,6 @@ async fn disabled_account(app: &App, identity: &Identity) -> Error {
     tracing::warn!(event = "gateway.account_disabled", actor_id = %actor_id);
     crate::error(StatusCode::UNAUTHORIZED, "account_disabled")
 }
-async fn accepted(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
-    let key = store::actor_id(issuer, subject);
-    let ttl = Duration::from_secs(u64::from(app.config.consent_cache_seconds));
-    if let Some(accepted) = app.consent.get(key, ttl) {
-        return Ok(accepted);
-    }
-    let accepted = fetch_consent(app, issuer, subject).await?;
-    app.consent.put(key, accepted, ttl);
-    Ok(accepted)
-}
 async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, Error> {
     #[derive(Deserialize)]
     struct Consent {
@@ -182,6 +184,58 @@ async fn fetch_consent(app: &App, issuer: &str, subject: &str) -> Result<bool, E
             tracing::warn!(event = "gateway.consent.check_failed", class, status);
             Err(crate::unavailable())
         }
+    }
+}
+#[cfg(test)]
+mod consent_tests {
+    use super::{ConsentCache, Verdict, store, verdict};
+    use std::{future::ready, time::{Duration, Instant}};
+
+    const TTL: Duration = Duration::from_secs(60);
+
+    #[tokio::test]
+    async fn acceptance_on_another_replica_does_not_leave_a_cached_refusal() {
+        let first = ConsentCache::default();
+        let second = ConsentCache::default();
+        for replica in [&first, &second] {
+            assert!(!replica.accepted("issuer", "student", TTL, ready(Ok(false))).await.unwrap());
+        }
+        first.forget("issuer", "student");
+        for replica in [&second, &first] {
+            assert!(replica.accepted("issuer", "student", TTL, ready(Ok(true))).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_refusal_denies_its_request_but_cannot_overwrite_new_consent() {
+        let cache = ConsentCache::default();
+        let (finish, response) = tokio::sync::oneshot::channel();
+        let prior = cache.accepted("issuer", "teacher", TTL, async {
+            response.await.unwrap()
+        });
+        let accept = async {
+            cache.forget("issuer", "teacher");
+            assert!(cache.accepted("issuer", "teacher", TTL, ready(Ok(true))).await.unwrap());
+            finish.send(Ok(false)).unwrap();
+        };
+        let (original, ()) = tokio::join!(biased; prior, accept);
+        assert!(!original.unwrap());
+        assert!(cache.accepted("issuer", "teacher", TTL, ready(Err(crate::unavailable()))).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn approvals_are_isolated_expire_and_never_override_disabled_accounts() {
+        let cache = ConsentCache::default();
+        assert!(cache.accepted("a", "bc", TTL, ready(Ok(true))).await.unwrap());
+        for (issuer, subject) in [("a", "other"), ("other", "bc"), ("ab", "c")] {
+            assert!(!cache.accepted(issuer, subject, TTL, ready(Ok(false))).await.unwrap());
+        }
+        assert_eq!(verdict(true, Some(true)), Verdict::Disabled);
+        assert_eq!(verdict(true, None), Verdict::Disabled);
+        cache.0.insert(store::actor_id("a", "bc"), Instant::now() - TTL);
+        assert!(cache.accepted("a", "bc", TTL, ready(Err(crate::unavailable()))).await.is_err());
+        let expired = cache.accepted("a", "bc", TTL, ready(Ok(false))).await.unwrap();
+        assert_eq!(verdict(false, Some(expired)), Verdict::ConsentRequired);
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
