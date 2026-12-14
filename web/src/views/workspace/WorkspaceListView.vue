@@ -44,6 +44,12 @@
           </template>
         </AsyncStateView>
       </section>
+      <ProjectContainers
+        v-if="projects.selectedProject?.id === projectId"
+        :key="projectId"
+        :project-id="projectId"
+        :writable="canWrite"
+      />
     </template>
 
     <FormDialog :open="createOpen" title="创建工作区" :busy="submitting" data-testid="ws-create-dialog" @close="closeCreate">
@@ -107,6 +113,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import ProjectContainers from '@/components/resources/ProjectContainers.vue'
 import { useProjects } from '@/composables/useProjects'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { diagnosticFromError, makeDiagnostic, type AsyncState, type DiagnosticViewModel } from '@/types/async'

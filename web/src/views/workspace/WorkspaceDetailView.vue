@@ -129,6 +129,16 @@
                         <button v-if="row.resource.status === 'stopped'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-start-${row.binding.logicalName}`" @click="memberAction('start', row)">启动</button>
                         <button v-if="row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-stop-${row.binding.logicalName}`" @click="memberAction('stop', row)">停止</button>
                       </template>
+                      <ResourceExport
+                        v-if="canMutate(role) && data.projectId === activeProject && row.resource && row.resource.resourceId === row.binding.resourceId && row.resource.clusterId === data.clusterId"
+                        :key="row.binding.resourceId"
+                        :project-id="data.projectId"
+                        :resource="row.resource"
+                        :name="row.binding.logicalName"
+                        :workspace-id="data.id"
+                        :disabled="busy || !!operation || !['ready', 'stopped'].includes(data.status)"
+                        @refresh="load(true)"
+                      />
                       <button v-if="row.resource?.kind === 'container' && row.resource.status === 'ready'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-terminal-${row.binding.logicalName}`" @click="terminalMember = row">打开终端</button>
                       <button v-if="row.resource?.kind === 'task'" type="button" class="text-button small" :disabled="busy" :data-testid="`ws-member-cancel-${row.binding.logicalName}`" @click="memberAction('cancel', row)">取消</button>
                       <button
@@ -361,6 +371,7 @@ import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import GcpStatusPill from '@/components/common/GcpStatusPill.vue'
 import OperationTracker from '@/components/common/OperationTracker.vue'
+import ResourceExport from '@/components/resources/ResourceExport.vue'
 import WorkspacePiSessions from './WorkspacePiSessions.vue'
 import WorkspaceTerminal from './WorkspaceTerminal.vue'
 import VmConsolePanel from '@/components/resources/VmConsolePanel.vue'
@@ -372,7 +383,7 @@ import { diagnosticFromError, extractProblemDetails, makeDiagnostic, type AsyncS
 import { adminFailure } from '@/utils/adminDiagnostics'
 import { collectCursorPages } from '@/utils/cursorPagination'
 import { formatTimestamp, idempotencyKey } from '@/utils/format'
-import { canOperate } from '@/utils/projectAccess'
+import { canMutate, canOperate } from '@/utils/projectAccess'
 import { parseStatusUrl, type StatusSnapshot } from '@/utils/statusUrl'
 import {
   availableToProject,

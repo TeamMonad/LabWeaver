@@ -458,6 +458,7 @@ describe('VmDetailView', () => {
     expect(wrapper.find('[data-testid="vm-stop"]').exists()).toBe(operate)
     expect(wrapper.find('[data-testid="vm-start"]').exists()).toBe(mutate)
     expect(wrapper.find('[data-testid="vm-delete"]').exists()).toBe(mutate)
+    expect(wrapper.find(`[data-testid="resource-export-${VM_ID}"]`).exists()).toBe(mutate)
     for (const tab of ['vnc', 'serial']) {
       await wrapper.get(`[data-testid="vm-tab-${tab}"]`).trigger('click')
       expect((wrapper.get(`[data-testid="console-open-${tab}"]`).element as HTMLButtonElement).disabled).toBe(!operate)
