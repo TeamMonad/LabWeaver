@@ -345,6 +345,7 @@ describe('ExperimentDetailView', () => {
     sdk.listResources.mockResolvedValue(page([resource, { ...resource, resourceId: 'foreign', projectId: 'another-project' }]))
     sdk.listResourceArtifacts.mockResolvedValueOnce({ data: { items: [
       { ...material, artifactId: 'empty', size: 0 },
+      { ...material, artifactId: 'oversized', size: 2 * 1024 * 1024 + 1 },
       { ...material, artifactId: 'expired', expiresAt: '2020-01-01T00:00:00Z' },
       { ...material, artifactId: 'wrong-name', name: 'secret.json' },
       { ...material, artifactId: 'wrong-project', projectId: 'foreign' },
@@ -402,6 +403,42 @@ describe('ExperimentDetailView', () => {
     await flushPromises()
     expect(document.body.textContent).toContain('保留期限不足')
     expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rechecks the 2 MiB limit even if the selected metadata initially qualified', async () => {
+    const wrapper = await privateRelease()
+    choose('cases-artifact', 'private')
+    sdk.getArtifact.mockResolvedValueOnce({ data: { ...material, size: 2 * 1024 * 1024 + 1 } })
+    click('release-submit')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="cases-error"]')?.textContent).toContain('超过 2 MiB')
+    expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('enforces the compile and built-in Python time budgets without forcing the Python default on private cases', async () => {
+    const wrapper = await privateRelease()
+    const timeout = document.querySelector<HTMLInputElement>('[data-testid="release-grader-timeout"]')!
+    timeout.value = '19'
+    timeout.dispatchEvent(new Event('input', { bubbles: true }))
+    click('release-submit')
+    await flushPromises()
+    expect(document.activeElement).toBe(timeout)
+    expect(document.querySelector('[data-testid="timeout-error"]')?.textContent).toContain('20 至 86400')
+    click('cases-default')
+    click('release-solution.py')
+    await flushPromises()
+    click('release-submit')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="timeout-error"]')?.textContent).toContain('30 至 86400')
+    expect(sdk.experimentPublishRelease).not.toHaveBeenCalled()
+    click('cases-private')
+    await flushPromises()
+    choose('cases-artifact', 'private')
+    click('release-submit')
+    await flushPromises()
+    expect(sdk.experimentPublishRelease.mock.calls[0][0].body.grader.timeoutSeconds).toBe(19)
     wrapper.unmount()
   })
 
