@@ -132,6 +132,8 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .route("/api/v1/resource-requests/{id}/reject", post(crate::requests::reject))
         .route("/api/v1/resource-requests/{id}/cancel", post(crate::requests::cancel))
         .route("/api/v1/reservations", get(crate::requests::list_reservations).post(crate::requests::create_reservation))
+        .route("/api/v1/reservations/{reservationId}/approve", post(crate::requests::approve_reservation))
+        .route("/api/v1/reservations/{reservationId}/cancel", post(crate::requests::cancel_reservation))
         .route("/api/v1/admin/usage", get(crate::billing_routes::admin_usage))
         // Supervisor's service token exports one organization's usage through this.
         .route(

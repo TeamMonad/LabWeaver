@@ -19,24 +19,28 @@ struct Fixture {
     project: Uuid,
     cluster: Uuid,
 }
+async fn verified_actor(token_file: &str) -> TestResult<Actor> {
+    let (caller, _) = test_support::verified_caller(token_file).await?;
+    let issuer = caller.issuer.clone();
+    let subject = caller.claims.sub.clone();
+    let client_id = caller.client_id().to_owned();
+    Ok(Actor {
+        issuer: issuer.clone(),
+        subject: subject.clone(),
+        client_id: client_id.clone(),
+        admin: caller.platform_admin(),
+        scope: persistence::mutation::MutationScope::User { issuer, client_id, subject },
+        service: None,
+        mapped_project: None,
+        caller: Some(caller),
+        delegation: http::HeaderMap::new(),
+        continuation: None,
+    })
+}
+
 impl Fixture {
     async fn new(pool: &PgPool) -> TestResult<Self> {
-        let (caller, _) = test_support::verified_caller("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
-        let issuer = caller.issuer.clone();
-        let subject = caller.claims.sub.clone();
-        let client_id = caller.client_id().to_owned();
-        let actor = Actor {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
-            client_id: client_id.clone(),
-            admin: caller.platform_admin(),
-            scope: persistence::mutation::MutationScope::User { issuer, client_id, subject },
-            service: None,
-            mapped_project: None,
-            caller: Some(caller),
-            delegation: http::HeaderMap::new(),
-            continuation: None,
-        };
+        let actor = verified_actor("LABWEAVER_TEST_USER_A_TOKEN_FILE").await?;
         let project = Uuid::now_v7();
         let cluster = Uuid::now_v7();
         sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'session lifecycle',$1)")
@@ -63,6 +67,80 @@ impl Fixture {
             id, self.project, "delete", &json!({"cancelReason":"session_deleted"}), 202, Value::Null,
         ).await
     }
+}
+
+#[tokio::test]
+async fn reservation_decisions_are_scoped_versioned_and_never_recreate_cancelled_holds() -> TestResult {
+    use contracts::{experiment::TemplateCourses, resource::CreateReservation};
+    use resource_service::requests::{ReservationChange::{Approve, Cancel, Create}, change_reservation};
+
+    postgres::run(|pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let teacher = &f.actor;
+        let admin = verified_actor("LABWEAVER_TEST_ADMIN_TOKEN_FILE").await?;
+        assert!(admin.admin && !teacher.admin);
+        let course = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let template = Uuid::now_v7();
+        sqlx::query("INSERT INTO experiment.courses(id,name,billing_project_id) VALUES($1,'course',$3),($2,'other',$3)")
+            .bind(course).bind(other).bind(f.project).execute(&pool).await?;
+        sqlx::query("INSERT INTO experiment.course_memberships(id,course_id,issuer,subject_id,role)
+                     VALUES($1,$2,$3,$4,'teacher')")
+            .bind(Uuid::now_v7()).bind(course).bind(&teacher.issuer).bind(&teacher.subject)
+            .execute(&pool).await?;
+        sqlx::query("INSERT INTO workspace.template_versions(id,template_id,name,version,parameters,resources,visibility)
+                     VALUES($1,$1,'class','1','{}','[]','platform')")
+            .bind(template).execute(&pool).await?;
+        let allowed = sqlx::query_scalar::<_, Uuid>(
+            "SELECT course_id FROM experiment.course_memberships WHERE issuer=$1 AND subject_id=$2 AND role='teacher'",
+        ).bind(&teacher.issuer).bind(&teacher.subject).fetch_all(&pool).await?;
+        let teaching = TemplateCourses { readable: allowed.clone(), writable: allowed };
+        let all = TemplateCourses { readable: vec![course, other], writable: vec![course, other] };
+        let request = CreateReservation {
+            course_id: course, weekday_mask: 1, start_time: "08:00:12".into(),
+            end_time: "09:00:20".into(), timezone: "Asia/Shanghai".into(),
+            template_version_id: template, count: 2, node_group: String::new(),
+        };
+        let pending = change_reservation(&pool, teacher, &teaching, "create", Create(&request)).await?;
+        assert_eq!(pending.status, "pending");
+        let id = pending.id;
+        let duplicate = change_reservation(&pool, &admin, &all, "duplicate", Create(&request)).await.unwrap_err();
+        assert_eq!(duplicate.code, "conflict");
+        let approve = Approve { id, revision: pending.revision };
+        assert_eq!(change_reservation(&pool, teacher, &teaching, "approve", approve).await.unwrap_err().code, "forbidden");
+        let (first, replay) = tokio::try_join!(
+            change_reservation(&pool, &admin, &all, "approve", approve),
+            change_reservation(&pool, &admin, &all, "approve", approve),
+        )?;
+        assert_eq!((first.id, first.revision, first.status.as_str()), (id, 2, "approved"));
+        assert_eq!(replay.revision, first.revision);
+        assert_eq!(first.start_time, "08:00:12");
+        let cancel = Cancel { id, revision: first.revision };
+        assert_eq!(change_reservation(&pool, teacher, &teaching, "withdraw", cancel).await.unwrap_err().code, "forbidden");
+        assert_eq!(change_reservation(&pool, &admin, &all, "stale", Cancel { id, revision: 1 }).await.unwrap_err().code, "conflict");
+        let closed = change_reservation(&pool, &admin, &all, "cancel", cancel).await?;
+        assert_eq!((closed.status.as_str(), closed.revision), ("cancelled", 3));
+        assert_eq!(change_reservation(&pool, &admin, &all, "cancel", cancel).await?.revision, closed.revision);
+        assert_eq!(change_reservation(&pool, &admin, &all, "cancel", Cancel { id, revision: 3 }).await.unwrap_err().code, "idempotency_conflict");
+        assert_eq!(change_reservation(&pool, teacher, &teaching, "create", Create(&request)).await?.id, id);
+        assert_eq!(change_reservation(&pool, &admin, &all, "approve", approve).await?.id, id);
+        let history: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,status FROM resource.reservations WHERE course_id=$1")
+            .bind(course).fetch_all(&pool).await?;
+        assert_eq!(history, vec![(id, "cancelled".to_owned())]);
+
+        let fresh = change_reservation(&pool, teacher, &teaching, "fresh", Create(&request)).await?;
+        let withdrawal = Cancel { id: fresh.id, revision: fresh.revision };
+        assert_eq!(change_reservation(&pool, teacher, &teaching, "withdraw", withdrawal).await?.status, "cancelled");
+        let elsewhere = CreateReservation { course_id: other, ..request };
+        let private = change_reservation(&pool, &admin, &all, "direct", Create(&elsewhere)).await?;
+        assert_eq!(private.status, "approved");
+        let cancel_private = Cancel { id: private.id, revision: private.revision };
+        assert_eq!(change_reservation(&pool, teacher, &teaching, "foreign", cancel_private).await.unwrap_err().code, "not_found");
+        sqlx::query("UPDATE experiment.courses SET archived_at=now() WHERE id=$1")
+            .bind(other).execute(&pool).await?;
+        assert_eq!(change_reservation(&pool, &admin, &all, "archive", cancel_private).await.unwrap_err().code, "forbidden");
+        Ok(())
+    }).await
 }
 
 #[tokio::test]

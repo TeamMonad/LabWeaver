@@ -158,7 +158,7 @@ impl Worker {
                 }
             }
         }
-        if changed { self.reservations_tick().await?; }
+        if changed { persistence::wake::notify(&self.store.pool, "lw_reservations").await; }
         Ok(())
     }
 

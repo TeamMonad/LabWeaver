@@ -1260,9 +1260,10 @@ pub(crate) async fn in_course_window(
     at: OffsetDateTime,
 ) -> Result<bool, Error> {
     let rows = sqlx::query(
-        "SELECT weekday_mask,start_time,end_time,timezone FROM resource.reservations
-         JOIN workspace.classroom_origins USING(template_version_id)
-         WHERE course_id=$1 AND workspace_id=$2 AND status='approved'",
+        "SELECT r.weekday_mask,r.start_time,r.end_time,r.timezone FROM resource.reservations r
+         JOIN experiment.courses c ON c.id=r.course_id AND c.archived_at IS NULL
+         JOIN workspace.classroom_origins w ON w.template_version_id=r.template_version_id
+         WHERE r.course_id=$1 AND w.workspace_id=$2 AND r.status IN ('approved','active')",
     )
     .bind(course_id)
     .bind(workspace)
