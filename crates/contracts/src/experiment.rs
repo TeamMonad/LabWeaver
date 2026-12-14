@@ -144,7 +144,7 @@ pub struct Grader {
 /// Experiment sends only grading fields and the authenticated lab project to
 /// Resource. Never forward the release instructions, roster or agent settings.
 pub const VALIDATE_GRADER: &str = "/internal/v1/graders/validate";
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GraderCheck {
     pub project_id: Uuid,

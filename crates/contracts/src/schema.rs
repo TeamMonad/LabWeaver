@@ -113,6 +113,40 @@ fn openapi(internal: bool) -> Result<Value, GenerationError> {
     let typed: utoipa::openapi::OpenApi = serde_json::from_value(document)?;
     Ok(serde_json::to_value(typed)?)
 }
+#[cfg(test)]
+mod tests {
+    use super::{GenerationError, json, openapi};
+    use crate::experiment::VALIDATE_GRADER;
+
+    #[test]
+    fn grader_approval_requires_both_credentials_and_is_not_public() -> Result<(), GenerationError> {
+        let public = openapi(false)?;
+        assert!(public["paths"].get(VALIDATE_GRADER).is_none());
+        assert!(public["components"]["schemas"].get("GraderCheck").is_none());
+        let internal = openapi(true)?;
+        let op = &internal["paths"][VALIDATE_GRADER]["post"];
+        assert_eq!(op["security"], json!([{"serviceJwt":[], "forwardedCaller":[]}]));
+        assert_eq!(
+            internal["components"]["securitySchemes"]["forwardedCaller"]["name"],
+            "x-labweaver-caller-token"
+        );
+        assert_eq!(op["requestBody"]["required"], true);
+        assert_eq!(
+            op["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/GraderCheck"
+        );
+        let check = &internal["components"]["schemas"]["GraderCheck"];
+        for key in ["projectId", "templateVersionId", "grader", "graderTemplate", "materials", "validThrough"] {
+            assert!(check["required"].as_array().is_some_and(|fields| fields.iter().any(|v| v == key)));
+        }
+        assert!(op["responses"]["204"].is_object());
+        assert!(op["responses"]["204"].get("content").is_none());
+        for status in ["400", "401", "403", "404", "409", "422", "503"] {
+            assert_eq!(op["responses"][status]["$ref"], "#/components/responses/Problem");
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationError {
     #[error("contract artifact serialization failed: {0}")]
