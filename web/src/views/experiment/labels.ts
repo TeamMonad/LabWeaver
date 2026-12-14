@@ -79,6 +79,8 @@ export const EVALUATION_STATUS_LABEL: Record<string, string> = {
   runtime_failed: '评分任务运行失败',
   timed_out: '评分任务超时',
   invalid_evidence: '证据无效',
+  manual_review: '待人工复核',
+  manually_graded: '已人工评分',
 }
 
 export const APPEAL_STATUS_LABEL: Record<string, string> = {
@@ -108,7 +110,7 @@ export function scoreText(score: Score | null | undefined): string {
 
 /** True when the grader could not produce trustworthy evidence; never a numeric zero. */
 export function isInvalidEvidence(diagnosticCode: string | null | undefined, status: string): boolean {
-  return diagnosticCode === 'invalid_evidence' || status === 'invalid_evidence'
+  return diagnosticCode === 'invalid_evidence' || status === 'invalid_evidence' || status === 'manual_review' || status === 'manually_graded'
 }
 
 /** Gradebook score already includes manual points and any adjustment. */
@@ -122,6 +124,8 @@ export const ASSIGNMENT_STATUS_LABEL: Record<string, string> = {
 }
 
 export function evaluationHint(status: string) {
+  if (status === 'manually_graded') return '已完成人工评分，请到实验成绩册查看可见的成绩。'
+  if (status === 'manual_review') return '证据无效，等待人工复核。'
   if (status === 'valid' || status === 'succeeded') return '评测已完成，结果暂不可见。请在教师发布成绩后刷新。'
   if (status === 'cancelled') return '本次评测已取消；如需重新评测，请检查剩余次数或联系教师。'
   if (status === 'timed_out' || status === 'runtime_failed') return '请联系教师检查评分命令、资源与超时时间。'

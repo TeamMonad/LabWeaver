@@ -26,11 +26,12 @@
         <ul v-else class="submission-evaluations">
           <li v-for="evaluation in attempts" :key="evaluation.id">
             <GcpStatusPill :state="evaluation.status" :label="EVALUATION_STATUS_LABEL[evaluation.status] ?? evaluation.status" size="sm" />
-            <span v-if="isInvalidEvidence(evaluation.diagnosticCode, evaluation.status)" data-testid="submission-invalid-evidence">证据无效，转人工复核</span>
+            <span v-if="evaluation.status === 'manually_graded'">{{ evaluationHint(evaluation.status) }}</span>
+            <span v-else-if="isInvalidEvidence(evaluation.diagnosticCode, evaluation.status)" data-testid="submission-invalid-evidence">证据无效，转人工复核</span>
             <span v-else-if="evaluation.result">{{ VERDICT_LABEL[evaluation.result.verdict] ?? evaluation.result.verdict }} · {{ scoreText(evaluation.result.score) }}</span>
             <span v-else>{{ evaluationHint(evaluation.status) }}</span>
             <code v-if="evaluation.diagnosticCode">{{ evaluation.diagnosticCode }}</code>
-            <button type="button" class="text-button small" :aria-label="`详情 · ${formatTimestamp(evaluation.createdAt)}`" :data-testid="`submission-evaluation-open-${evaluation.id}`" @click="openEvaluation(evaluation)">详情</button>
+            <button type="button" class="text-button small" :aria-label="`${actionLabel(evaluation)} · ${formatTimestamp(evaluation.createdAt)}`" :data-testid="`submission-evaluation-open-${evaluation.id}`" @click="openEvaluation(evaluation)">{{ actionLabel(evaluation) }}</button>
           </li>
         </ul>
       </section>
@@ -192,6 +193,9 @@ async function createAppeal() {
   }
 }
 
+function actionLabel(evaluation: Evaluation) {
+  return props.isStaff && !props.archived && evaluation.status === 'manual_review' ? '人工复核' : '详情'
+}
 function openEvaluation(evaluation: Evaluation) {
   void router.push({ path: `/experiments/evaluations/${evaluation.id}`, query: { experimentId: props.experimentId } })
 }

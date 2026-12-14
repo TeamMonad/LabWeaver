@@ -79,6 +79,7 @@ function latestText(submission: Submission) {
   return hint || evaluationText(item)
 }
 function evaluationText(item: Evaluation) {
+  if (item.status === 'manually_graded') return EVALUATION_STATUS_LABEL[item.status]
   if (isInvalidEvidence(item.diagnosticCode, item.status)) return '证据无效，转人工复核'
   const label = EVALUATION_STATUS_LABEL[item.status] ?? item.status
   return item.result ? `${label} · ${VERDICT_LABEL[item.result.verdict]} · ${scoreText(item.result.score)}` : label

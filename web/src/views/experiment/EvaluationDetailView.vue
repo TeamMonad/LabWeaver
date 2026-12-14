@@ -11,9 +11,17 @@
     <AsyncStateView :state="evaluationState" empty-text="评测不存在。" @retry="reload">
       <template #success="{ data: evaluation }">
         <div class="evaluation-detail">
-          <section v-if="invalidEvidence" class="md-card lw-card evaluation-invalid" aria-labelledby="eval-invalid-title" data-testid="evaluation-invalid">
+          <section v-if="evaluation.status === 'manually_graded'" class="md-card lw-card" data-testid="evaluation-reviewed">
+            <h2>已完成人工评分</h2>
+            <p>原评分证据无效，未采用评分器输出。最终成绩和发布状态以成绩册为准。</p>
+            <p v-if="currentGrade && (canRegrade || currentGrade.released) && currentGrade.score">成绩册总分：{{ scoreText(currentGrade.score) }} · {{ currentGrade.released ? '学生可见' : '尚未发布' }}</p>
+            <p v-else-if="currentGrade && !currentGrade.released">尚未发布，请在教师发布后查看。</p>
+            <DiagnosticBanner v-if="grades.kind === 'error'" :diagnostic="grades.diagnostic" @retry="loadGrades" />
+            <RouterLink v-if="experimentId" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看实验成绩</RouterLink>
+          </section>
+          <section v-else-if="invalidEvidence" class="md-card lw-card evaluation-invalid" aria-labelledby="eval-invalid-title" data-testid="evaluation-invalid">
             <h2 id="eval-invalid-title">证据无效，转人工复核</h2>
-            <p>评分器未能产生可信证据（例如探测用户或密钥已被删除）。这次评测<b>不计为 0 分</b>，已转交教师人工复核；复核前成绩册会标记为待评。</p>
+            <p>评分器未能产生可信证据。这次评测<b>不计为 0 分</b>，也不会替代已有的有效成绩。请由教师或负责本班的助教独立复核。</p>
           </section>
 
           <section class="md-card lw-card" aria-labelledby="eval-overview-title">
@@ -34,16 +42,26 @@
             <div class="lw-actions">
               <button v-if="!archived && !cancelling && ['accepted', 'queued', 'running'].includes(evaluation.status)" type="button" class="danger-button" data-testid="evaluation-cancel" @click="cancelOpen = true">取消评测</button>
               <button v-if="!archived && canRegrade && !evaluationInFlight(evaluation.status)" type="button" class="text-button" data-testid="evaluation-regrade-open" @click="openRegrade">重评</button>
-              <p v-else-if="!experimentId && !evaluationInFlight(evaluation.status)" class="lw-hint">教师或助教如需重评，请从实验的「提交与评测」打开本次评测。</p>
+              <p v-else-if="!experimentId && !evaluationInFlight(evaluation.status)" class="lw-hint">教师或助教如需复核、调分或重评，请从实验的「提交与评测」打开本次评测。</p>
             </div>
           </section>
+
+          <GradeAdjustmentPanel
+            v-if="canRegrade && !archived && sourceVersion && (evaluation.status === 'manual_review' || evaluation.status === 'manually_graded' || (evaluation.status === 'valid' && !invalidEvidence && evaluation.result))"
+            :key="evaluation.id"
+            :experiment-id="experimentId"
+            :evaluation="evaluation"
+            :immediate="sourceVersion.snapshot.gradeVisibility === 'immediate'"
+            @saved="adjusted"
+            @denied="denied"
+          />
 
           <section v-if="evaluation.result && !invalidEvidence" class="md-card lw-card" aria-labelledby="eval-result-title">
             <h2 id="eval-result-title">评测结果</h2>
             <div class="evaluation-verdict" data-testid="evaluation-verdict">
               <span class="lw-field-label">判定</span>
               <GcpStatusPill :state="evaluation.result.verdict" :label="VERDICT_LABEL[evaluation.result.verdict] ?? evaluation.result.verdict" :tone="verdictTone(evaluation.result.verdict)" />
-              <span class="evaluation-score" data-testid="evaluation-score">得分：{{ scoreText(evaluation.result.score) }}</span>
+              <span class="evaluation-score" data-testid="evaluation-score">自动评测得分：{{ scoreText(evaluation.result.score) }}，调分后的总分以成绩册为准。</span>
             </div>
             <p v-if="evaluation.result.feedback" class="evaluation-feedback" data-testid="evaluation-feedback">{{ evaluation.result.feedback }}</p>
 
@@ -105,7 +123,9 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { experimentCancelEvaluation, experimentGet, experimentGetCourse, experimentGetEvaluation, experimentListReleases, experimentRegrade, getPlatformProject } from '@labweaver/client-sdk'
+import { experimentCancelEvaluation, experimentGet, experimentGetCourse, experimentGetEvaluation, experimentGradebook, experimentListReleases, experimentRegrade, getPlatformProject } from '@labweaver/client-sdk'
+import GradeAdjustmentPanel from './components/GradeAdjustmentPanel.vue'
+import { useCollection } from './teaching'
 import type { Evaluation, Release, Verdict } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -124,9 +144,8 @@ import { EVALUATION_STATUS_LABEL, TEST_STATUS_LABEL, VERDICT_LABEL, evaluationHi
 const route = useRoute()
 const evaluationId = computed(() => (typeof route.params.evaluationId === 'string' ? route.params.evaluationId : null))
 const router = useRouter()
-const experimentId = computed(() => typeof route.query.experimentId === 'string' ? route.query.experimentId : '')
 const courseId = ref<string | null>(null)
-const { canReview, load: loadRole, reset: resetRole, onScopeChanged } = useCourseRole(() => courseId.value)
+const { canReview, roleState, load: loadRole, reset: resetRole, onScopeChanged } = useCourseRole(() => courseId.value)
 const releases = ref<Release[]>([])
 const canRegrade = ref(false)
 const archived = ref(false)
@@ -140,6 +159,10 @@ const regradeForm = ref({ targetReleaseId: '' })
 const cancelOpen = ref(false)
 
 const evaluation = computed(() => (evaluationState.value.kind === 'success' ? evaluationState.value.data : null))
+const experimentId = computed(() => evaluation.value?.experimentId ?? '')
+const sourceVersion = computed(() => releases.value.find(r => r.id === evaluation.value?.sourceReleaseId))
+const { state: grades, items, load: loadGrades, reset: resetGrades } = useCollection(cursor => experimentGradebook({ path: { id: experimentId.value }, query: { limit: 100, cursor } }), 'GRADEBOOK_FAILED', '人工成绩')
+const currentGrade = computed(() => items.value.find(g => g.attemptId === evaluation.value?.id))
 const polling = computed(() => !!evaluation.value && evaluationInFlight(evaluation.value.status))
 useVisiblePolling(load, polling, 2000, 8000)
 let generation = 0
@@ -212,6 +235,10 @@ async function loadPermissions() {
       const [course] = await Promise.all([experimentGetCourse({ path: { id: courseId.value } }), loadRole()])
       if (attempt !== evaluationId.value || id !== experimentId.value) return
       if (course.error) throw course.error
+      if (roleState.value.kind === 'error') {
+        actionDiagnostic.value = roleState.value.diagnostic
+        return
+      }
       archived.value = !!course.data.archivedAt
       canRegrade.value = canReview.value
     } else {
@@ -221,6 +248,7 @@ async function loadPermissions() {
       canRegrade.value = canMutate(project.data.effectiveRole)
     }
   } catch (error) {
+    if (attempt !== evaluationId.value || id !== experimentId.value) return
     actionDiagnostic.value = diagnosticFromError(error, 'EVALUATION_PERMISSION_FAILED', '无法确认课程权限，请从实验重新进入。')
   }
 }
@@ -270,7 +298,18 @@ async function runCancel() {
   await load()
 }
 
+async function adjusted(message: string) {
+  const id = evaluationId.value
+  await reload()
+  if (id === evaluationId.value) actionDiagnostic.value = { ...makeDiagnostic('GRADE_ADJUSTED', message), severity: 'info' }
+}
+async function denied(diagnostic: DiagnosticViewModel) {
+  const id = evaluationId.value
+  await reload()
+  if (id === evaluationId.value) actionDiagnostic.value = diagnostic
+}
 async function reload() {
+  resetGrades()
   resetRole()
   courseId.value = null
   releases.value = []
@@ -279,9 +318,10 @@ async function reload() {
   actionDiagnostic.value = null
   await load()
   await loadPermissions()
+  if (sourceVersion.value && evaluation.value?.status === 'manually_graded') await loadGrades()
 }
 onScopeChanged(reload)
-watch([evaluationId, experimentId], reload, { immediate: true })
+watch(evaluationId, reload, { immediate: true })
 </script>
 
 <style scoped>

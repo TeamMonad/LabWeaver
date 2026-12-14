@@ -44,7 +44,7 @@
         </div>
       </template>
     </AsyncStateView>
-    <PublishReleaseDialog v-if="publishing && experiment && teacher && !archived" open :title="experiment.title" :course-id="experiment.courseId" :busy="publishBusy" :diagnostic="publishDiagnostic" @close="publishing = false" @publish="publish" />
+    <PublishReleaseDialog v-if="publishing && experiment && teacher && !archived" open :title="experiment.title" :project-id="experiment.projectId" :course-id="experiment.courseId" :busy="publishBusy" :diagnostic="publishDiagnostic" @close="publishing = false" @publish="publish" />
   </div>
 </template>
 <script setup lang="ts">
@@ -134,7 +134,11 @@ async function load(recovering = false) {
     }
     await loadReleases()
     if (current !== generation) return
-    tab.value = recovering && !restricted.value ? '' : route.query.submission && !restricted.value ? 'submissions' : staff.value ? 'releases' : 'assignments'
+    if (restricted.value) tab.value = 'releases'
+    else if (recovering) tab.value = ''
+    else if (route.query.tab === 'gradebook') tab.value = 'gradebook'
+    else if (route.query.submission) tab.value = 'submissions'
+    else tab.value = staff.value ? 'releases' : 'assignments'
     context.value = { kind: 'success', data: result.data }
   } catch (error) {
     if (current !== generation) return
