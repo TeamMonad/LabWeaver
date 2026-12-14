@@ -1,3 +1,4 @@
+mod export;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -189,6 +190,7 @@ async fn run() -> Result<i32, Error> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["export", kind, limit] => export::run(kind, limit.parse()?)?,
         ["download", config, root] => {
             let entries: Vec<Download> = manifest(config).await?;
             let client = task_io::client()?;

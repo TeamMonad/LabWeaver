@@ -603,7 +603,12 @@ pub async fn artifacts(
         .as_deref()
         .map(persistence::mutation::decode_position)
         .transpose()?;
-    let rows=sqlx::query("SELECT * FROM resource.artifacts WHERE source_resource_id=$1 AND state='ready' AND expires_at>now() AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3)) ORDER BY created_at DESC,id DESC LIMIT $4").bind(id).bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1).fetch_all(&s.store.pool).await?;
+    let rows=sqlx::query("SELECT ar.* FROM resource.artifacts ar LEFT JOIN resource.operations o ON o.operation_id=ar.operation_id \
+        WHERE ar.source_resource_id=$1 AND ar.state='ready' AND ar.expires_at>now() \
+        AND ($2::timestamptz IS NULL OR (ar.created_at,ar.id)<($2,$3)) AND (o.action IS DISTINCT FROM 'export' OR \
+        (o.actor_issuer=$5 AND o.actor=$6 AND o.client_id=$7)) ORDER BY ar.created_at DESC,ar.id DESC LIMIT $4")
+        .bind(id).bind(pos.as_ref().map(|p|p.created_at.get())).bind(pos.map(|p|p.id)).bind(i64::from(limit)+1)
+        .bind(&a.issuer).bind(&a.subject).bind(&a.client_id).fetch_all(&s.store.pool).await?;
     let more = rows.len() > usize::from(limit);
     let items = rows
         .iter()
@@ -630,8 +635,13 @@ async fn artifact_authorized(
     a: &Actor,
     id: Uuid,
 ) -> Result<(Artifact, String, String), Error> {
-    let row = sqlx::query("SELECT * FROM resource.artifacts WHERE id=$1 AND state<>'deleted'")
+    let row = sqlx::query("SELECT ar.* FROM resource.artifacts ar LEFT JOIN resource.operations o ON o.operation_id=ar.operation_id \
+        WHERE ar.id=$1 AND ar.state<>'deleted' AND (o.action IS DISTINCT FROM 'export' OR \
+        (o.actor_issuer=$2 AND o.actor=$3 AND o.client_id=$4))")
         .bind(id)
+        .bind(&a.issuer)
+        .bind(&a.subject)
+        .bind(&a.client_id)
         .fetch_optional(&s.store.pool)
         .await?
         .ok_or_else(Error::not_found)?;
@@ -720,8 +730,9 @@ pub async fn delete_artifact(
     let idempotency = key(&h)?;
     let params = json!({"artifactId":id});
     let row =
-        sqlx::query("SELECT a.project_id,a.source_resource_id FROM resource.artifacts a LEFT JOIN resource.operations o ON o.operation_id=a.operation_id WHERE a.id=$1 AND o.request->>'experimentSubmissionId' IS NULL")
-            .bind(id)
+        sqlx::query("SELECT a.project_id,a.source_resource_id FROM resource.artifacts a LEFT JOIN resource.operations o ON o.operation_id=a.operation_id WHERE a.id=$1 AND o.request->>'experimentSubmissionId' IS NULL \
+            AND (o.action IS DISTINCT FROM 'export' OR (o.actor_issuer=$2 AND o.actor=$3 AND o.client_id=$4))")
+            .bind(id).bind(&a.issuer).bind(&a.subject).bind(&a.client_id)
             .fetch_optional(&s.store.pool)
             .await?
             .ok_or_else(Error::not_found)?;

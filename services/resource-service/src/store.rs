@@ -146,6 +146,7 @@ impl Store {
             ));
         }
         let resource: Uuid = row.try_get("object_id")?;
+        crate::tasks::export::lock(&mut tx, resource, &action, None).await?;
         sqlx::query("UPDATE resource.operations SET status='accepted',diagnostic_code=NULL,detail=NULL,claim_until=NULL,sync_pending=true WHERE operation_id=$1").bind(id).execute(&mut *tx).await?;
         persistence::wake::notify_tx(&mut tx, "lw_resource").await;
         if action == "create" {
@@ -359,8 +360,11 @@ impl Store {
             MutationDecision::Reserved => {}
         }
         let operation_id = Uuid::now_v7();
-        if action == "create" {
+        if matches!(action, "create" | "export") {
             let create: CreateResource = serde_json::from_value(request["create"].clone())?;
+            if action == "export" {
+                crate::tasks::export::lock(&mut tx, serde_json::from_value(params["id"].clone())?, action, Some(request)).await?;
+            }
             lock_shared_mounts(&mut tx, create.kind, &create.spec).await?;
             sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,spec,plan,actor,max_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
                 .bind(resource_id).bind(project_id).bind(request["billingProjectId"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(||Error::invalid("Billing identity absent"))?).bind(create.cluster_id).bind(enum_text(&create.owner.owner_service)?).bind(create.owner.owner_id).bind(enum_text(&create.kind)?).bind(create.spec).bind(request.get("plan")).bind(serde_json::to_value(actor)?).bind(request["maxExpiresAt"].as_str().map(crate::parse_time).transpose()?.map(UtcTimestamp::get)).execute(&mut *tx).await?;
@@ -669,7 +673,7 @@ async fn accept_runtime_action(
 // Authorization during planning precedes durable acceptance. Serialize the
 // last possible attachment to a Workspace directory with DELETE's location
 // lock. When the delete worker checks live plans it must see every winner.
-async fn lock_shared_mounts(
+pub(crate) async fn lock_shared_mounts(
     tx: &mut Transaction<'_, Postgres>,
     kind: ResourceKind,
     spec: &Value,
@@ -691,7 +695,7 @@ async fn lock_shared_mounts(
     let deleting = sqlx::query_scalar::<_, bool>(
         "SELECT COALESCE(bool_or(lifecycle IN ('deleting','deleted')), false) FROM (
              SELECT lifecycle FROM resource.resource_locations
-             WHERE resource_id=ANY($1) AND kind='volume' AND owner_service='workspace'
+             WHERE resource_id=ANY($1) AND kind='volume' AND owner_service IN ('workspace','project')
                AND spec @> '{\"shared\":true,\"private\":false}'::jsonb
              ORDER BY resource_id FOR SHARE
          ) AS mounts",
@@ -702,7 +706,7 @@ async fn lock_shared_mounts(
     if deleting {
         return Err(Error::conflict("The shared project directory is being reclaimed"));
     }
-    Ok(())
+    crate::tasks::export::exclude(tx, &volumes).await
 }
 
 async fn lock_acceptance_state(
@@ -711,7 +715,12 @@ async fn lock_acceptance_state(
     action: &str,
     request: &Value,
 ) -> Result<(), Error> {
-    let row=sqlx::query("SELECT lifecycle,revision FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE").bind(resource_id).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?;
+    let row = if matches!(action, "start" | "update" | "manifest" | "delete" | "stop") {
+        crate::tasks::export::lock(tx, resource_id, action, None).await?
+    } else {
+        sqlx::query("SELECT lifecycle,revision FROM resource.resource_locations WHERE resource_id=$1 FOR UPDATE")
+            .bind(resource_id).fetch_optional(&mut **tx).await?.ok_or_else(Error::not_found)?
+    };
     let lifecycle: String = row.try_get("lifecycle")?;
     if ["deleted", "deleting"].contains(&lifecycle.as_str())
         && action != "delete"

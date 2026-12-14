@@ -533,6 +533,9 @@ impl Worker {
         namespaces: &watch::Sender<controllers::NamespaceSet>,
     ) -> Result<(), Error> {
         let resource = self.scoped_resource(id).await?;
+        if action == "export" {
+            return crate::tasks::export::advance(self, operation, &resource, request).await;
+        }
         if matches!(action, "stop" | "delete") && resource.kind != ResourceKind::Network {
             crate::billing::before_release(self, id).await;
         }
@@ -898,8 +901,11 @@ impl Worker {
         action: &str,
         error: &Error,
     ) -> Result<(), Error> {
+        if action == "export" && !crate::tasks::export::abort(self, id, operation, error).await? {
+            return Ok(());
+        }
         let mut tx = self.store.pool.begin().await?;
-        if action == "create" {
+        if matches!(action, "create" | "export") {
             // Match DELETE's lock order. A late failure must not reopen a cancelled
             // create or release a machine's /27 while a native object is still live.
             let owner: Option<String> = sqlx::query_scalar(
