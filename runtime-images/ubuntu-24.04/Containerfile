@@ -36,8 +36,9 @@ RUN test -n "${UBUNTU_SNAPSHOT}" \
     && command -v gcc && command -v g++ \
     && test -u /usr/bin/sudo && test "$(stat -c %u /usr/bin/sudo)" = 0 \
     && test -x /usr/sbin/sshd && command -v ssh-keygen >/dev/null \
-    && test "$(stat -c %u /usr/sbin/sshd)" = 0
-COPY runtime-images/ubuntu-24.04/requirements.lock /usr/local/share/labweaver/requirements.lock
+    && test "$(stat -c %u /usr/sbin/sshd)" = 0 \
+    && install -d -m 0755 /usr/local/share/labweaver
+COPY --chmod=0444 runtime-images/ubuntu-24.04/requirements.lock /usr/local/share/labweaver/requirements.lock
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes \
        --only-binary=:all: --no-deps -r /usr/local/share/labweaver/requirements.lock \

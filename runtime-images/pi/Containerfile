@@ -11,7 +11,7 @@ COPY packages/client-sdk ./packages/client-sdk
 # pnpm imports it as the extension's local file: dependency.
 RUN chmod 0755 packages packages/client-sdk && chmod 0444 packages/client-sdk/package.json \
     && pnpm --dir packages/client-sdk install --frozen-lockfile --ignore-scripts && pnpm --dir packages/client-sdk build
-COPY packages/pi-labweaver ./packages/pi-labweaver
+COPY --chmod=u=rwX,go=rX packages/pi-labweaver ./packages/pi-labweaver
 RUN chmod 0755 packages/pi-labweaver && chmod 0444 packages/pi-labweaver/package.json \
     && pnpm --dir packages/pi-labweaver install --frozen-lockfile --ignore-scripts && pnpm --dir packages/pi-labweaver build \
     && install -d -m 0755 defaults
