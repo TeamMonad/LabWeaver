@@ -11,7 +11,12 @@ labweaver_node_admin_stage: dev                       # optional; default dev
 # --components pytorch-cu126. Import that Harbor digest in a restricted project
 # as a project-scoped Harbor image. On that non-sudo container with one GPU,
 # run the Resource execution argv ["/usr/local/bin/check-pytorch-p40"] (no shell).
-# Keep the imported image and execution evidence; the container can be stopped.
+# Keep that project image ready as read-only metadata (it holds no GPU or disk);
+# seed rejects a disabled, changed or deleted import. After the check succeeds,
+# the test container and any test volumes/disks may be stopped or deleted to
+# release GPU/disk: seed accepts the authenticated historical execution receipt
+# with outputAvailable=false (only live events are gone), while a still-present
+# container must keep outputAvailable=true and complete untruncated output.
 # Only in the protected file, pytorchP40.<stage> has imageDigest (the full
 # registry/labweaver/pytorch-cu126@sha256:... reference), nodeGroup, mode
 # (exclusive or time_slice), resourceId, executionId and check (the exact
