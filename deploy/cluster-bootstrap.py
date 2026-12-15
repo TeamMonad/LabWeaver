@@ -37,7 +37,7 @@ import cluster_keycloak_entry as identity_entry
 import cluster_keycloak_workload as identity_workload
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, Upgrade as VpnUpgrade
+from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, CommandFailure, Upgrade as VpnUpgrade, parse_admission_denials
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch', *identity_entry.ACTIONS)
 parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'barman-supervise', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', *VPN_ACTIONS, 'backup', 'artifact-restore'))
 parser.add_argument('--vpn-approval', type=Path, help='vpn-upgrade only: protected 0600 copy of vpn-inspect JSON with approved set to true')
@@ -131,13 +131,16 @@ def run(argv, data=None, env=None):
     if completed.returncode:
         # Preserve diagnostics only in the protected operator directory; never echo secrets.
         diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
-        failure = {'program': Path(argv[0]).name, 'returncode': completed.returncode}
+        program = Path(argv[0]).name
+        stderr = completed.stderr.decode(errors='replace')
+        failure = {'program': program, 'returncode': completed.returncode}
         if args.action not in ENTRY_ACTIONS:
-            failure.update(stdout=completed.stdout.decode(errors='replace'), stderr=completed.stderr.decode(errors='replace'))
+            failure.update(stdout=completed.stdout.decode(errors='replace'), stderr=stderr)
         save(private / ('failure-' + diagnostic + '.json'), failure)
         if STAGE_ONLY and 'gateway' in argv and 'patch' in argv and (b'Conflict' in completed.stderr or b'resourceVersion' in completed.stderr or b'test failed' in completed.stderr):
             raise SystemExit(75)
-        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + diagnostic + '.json')
+        raise CommandFailure(program, completed.returncode, 'failure-' + diagnostic + '.json',
+                             admission_denials=parse_admission_denials(stderr) if program == 'kubectl' else ())
     return completed.stdout
 
 def kubectl(*argv, data=None):

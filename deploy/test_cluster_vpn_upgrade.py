@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 import jsonpatch
 import yaml
@@ -210,6 +211,175 @@ class VpnUpgradeTests(unittest.TestCase):
             upgrade.handoff(bridge, bridge, sidecars('e'), False)
         with self.assertRaises(ValueError):
             upgrade.handoff(new, previous, new, False)
+
+    def probe_upgrade(self):
+        upgrade_run = upgrade.Upgrade.__new__(upgrade.Upgrade)
+        upgrade_run.stage, upgrade_run.ns = 'dev', 'lw-dev-vpn'
+        upgrade_run.base, upgrade_run.message = BASE, upgrade.OLD_MESSAGE
+        upgrade_run.policy, upgrade_run.binding, _ = legacy()
+        expected = copy.deepcopy(upgrade_run.policy)
+        expected['metadata'].update(uid='uid-vap', generation=4, resourceVersion='103')
+        expected['spec']['validations'] = copy.deepcopy(self.bridge)
+        upgrade_run.vap = copy.deepcopy(expected)
+        upgrade_run.read = lambda target: copy.deepcopy(expected)
+        return upgrade_run, expected
+
+    def denial(self, policy='lw-dev-vpn-pods', binding='lw-dev-vpn-pods',
+               message=upgrade.OLD_MESSAGE):
+        return ('The pods "vpn-admission-x" is invalid: : ValidatingAdmissionPolicy \''
+                + policy + "\' with binding '" + binding + "' denied request: " + message + '\n')
+
+    def test_probe_waits_for_confirmed_vap_cache_after_cas_denial(self):
+        upgrade_run, _ = self.probe_upgrade()
+        calls, sleeps, state = [], [], {'now': 100.0}
+        detail = ('Error from server (Forbidden): pods "vpn-admission-x" is forbidden: '
+                  + self.denial().split(': : ', 1)[1])
+        denials = upgrade.parse_admission_denials(detail)
+        self.assertEqual(denials, ({"policy": "lw-dev-vpn-pods", "binding": "lw-dev-vpn-pods",
+                                    "message": upgrade.OLD_MESSAGE},))
+
+        def kube(*args, data=None):
+            calls.append(args)
+            if len(calls) == 1:
+                raise upgrade.CommandFailure('kubectl', 1, 'failure-vpn-upgrade.json',
+                                             admission_denials=denials)
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            state['now'] += seconds
+
+        upgrade_run.kube = kube
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            upgrade_run.probe({OLD, NEW}, self.sides, cas=True)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(sleeps, [1])
+
+    def test_parse_admission_denials_ignores_rbac_forbidden_errors(self):
+        rbac = ('Error from server (Forbidden): pods "vpn-admission-x" is forbidden: '
+                'User "lw" cannot create resource "pods" in API group "" in the namespace "lw-dev-vpn"')
+        self.assertEqual(upgrade.parse_admission_denials(rbac), ())
+        actual = ('The pods "vpn-admission-sh5tn" is invalid: : ValidatingAdmissionPolicy '
+                  "'lw-test-vpn-pods' with binding 'lw-test-vpn-pods' denied request: "
+                  + upgrade.OLD_MESSAGE + '\n')
+        self.assertEqual(upgrade.parse_admission_denials(actual),
+                         ({"policy": "lw-test-vpn-pods", "binding": "lw-test-vpn-pods",
+                           "message": upgrade.OLD_MESSAGE},))
+
+    def test_probe_does_not_swallow_non_cache_or_unconfirmed_errors(self):
+        upgrade_run, _ = self.probe_upgrade()
+        calls, sleeps, state = [], [], {'now': 100.0}
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            state['now'] += seconds
+
+        rbac = ('Error from server (Forbidden): pods "vpn-admission-x" is forbidden: '
+                'User "lw" cannot create resource "pods" in API group "" in the namespace "lw-dev-vpn"')
+
+        def forbidden(*args, data=None):
+            calls.append(args)
+            raise upgrade.CommandFailure('kubectl', 1, 'failure-vpn-upgrade.json',
+                                         admission_denials=upgrade.parse_admission_denials(rbac))
+
+        upgrade_run.kube = forbidden
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            with self.assertRaises(upgrade.CommandFailure):
+                upgrade_run.probe({OLD, NEW}, self.sides, cas=True)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+        upgrade_run, _ = self.probe_upgrade()
+        calls.clear()
+        denial = upgrade.parse_admission_denials(self.denial())
+
+        def fresh_denial(*args, data=None):
+            calls.append(args)
+            raise upgrade.CommandFailure('kubectl', 1, 'failure-vpn-upgrade.json',
+                                         admission_denials=denial)
+
+        upgrade_run.kube = fresh_denial
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            with self.assertRaises(upgrade.CommandFailure):
+                upgrade_run.probe({OLD, NEW}, self.sides, cas=False)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+    def test_probe_rejects_policy_change_or_mismatch_without_retry_and_is_bounded(self):
+        upgrade_run, expected = self.probe_upgrade()
+        calls, sleeps, state = [], [], {'now': 100.0}
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            state['now'] += seconds
+
+        changed = copy.deepcopy(expected)
+        changed['metadata']['generation'] = 5
+        upgrade_run.read = lambda target: copy.deepcopy(changed)
+
+        denial = upgrade.parse_admission_denials(self.denial())
+
+        def denial_error(*args, data=None):
+            calls.append(args)
+            raise upgrade.CommandFailure('kubectl', 1, 'failure-vpn-upgrade.json',
+                                         admission_denials=denial)
+
+        upgrade_run.kube = denial_error
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            with self.assertRaises(upgrade.CommandFailure):
+                upgrade_run.probe({OLD, NEW}, self.sides, cas=True)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+        upgrade_run, expected = self.probe_upgrade()
+        wrong = copy.deepcopy(expected)
+        wrong['spec']['validations'][0]['message'] = upgrade.MESSAGE
+        upgrade_run.read = lambda target: copy.deepcopy(wrong)
+        calls.clear()
+        upgrade_run.kube = denial_error
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            with self.assertRaises(upgrade.CommandFailure):
+                upgrade_run.probe({OLD, NEW}, self.sides, cas=True)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+        upgrade_run, _ = self.probe_upgrade()
+        calls.clear()
+        upgrade_run.kube = denial_error
+        with mock.patch.object(upgrade.time, 'monotonic', lambda: state['now']), \
+                mock.patch.object(upgrade.time, 'sleep', sleep):
+            with self.assertRaises(upgrade.CommandFailure):
+                upgrade_run.probe({OLD, NEW}, self.sides, cas=True)
+        self.assertEqual(len(calls), 46)
+        self.assertEqual(len(sleeps), 45)
+
+    def test_final_narrow_probe_uses_confirmed_cas_retry_path(self):
+        upgrade_run, _ = self.probe_upgrade()
+        upgrade_run.target = NEW
+        upgrade_run.binding = upgrade_run.bound = upgrade_run.cron = upgrade_run.previous = {}
+        upgrade_run.unchanged = lambda target, previous: None
+        upgrade_run.jobsafe = lambda: None
+        desired = upgrade_run.validations({NEW}, self.sides)
+        upgrade_run.vap = {'metadata': {'uid': 'uid-vap', 'generation': 4},
+                           'spec': {'validations': validation({OLD}, self.sides)}}
+        observed = []
+
+        def patch(obj, target, dry_run=False):
+            if dry_run:
+                return copy.deepcopy(obj)
+            updated = copy.deepcopy(obj)
+            updated['metadata']['generation'] = 5
+            updated['spec']['validations'] = copy.deepcopy(target)
+            return updated
+
+        def observe(expected):
+            upgrade_run.vap = copy.deepcopy(expected)
+
+        upgrade_run.patch = patch
+        upgrade_run.observe = observe
+        upgrade_run.probe = lambda pairs, modes, cas=False: observed.append((pairs, modes, cas))
+        upgrade_run.narrow(desired, self.sides)
+        self.assertEqual(observed, [({NEW}, self.sides, True)])
 
 
 if __name__ == '__main__':
