@@ -147,9 +147,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         && install -m 0555 target/release/lw-migrate /usr/local/bin/lw-migrate; \
     fi
 RUN chmod -R a+rX /workspace/migrations
-COPY --chmod=0444 containers/cluster-migrate.py /workspace/containers/cluster-migrate.py
+# COPY also sets the mode of a newly created parent; UID 1000 needs traversal.
+COPY --chmod=0555 containers/cluster-migrate.py /workspace/containers/cluster-migrate.py
 ENV LABWEAVER_MIGRATIONS_ROOT=/workspace/migrations
 USER 1000:1000
+RUN test -r /workspace/containers/cluster-migrate.py && test -r /workspace/migrations/catalog.yaml
 ENTRYPOINT ["/usr/local/bin/lw-migrate"]
 
 FROM ${PLAYWRIGHT} AS web-test-runner
