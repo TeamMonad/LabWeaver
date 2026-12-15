@@ -146,17 +146,15 @@ async fn discover(
         client.clone(),
         &api_resource("apiextensions.k8s.io/v1", "CustomResourceDefinition"),
     );
-    let crds = crds
-        .list(&ListParams::default())
-        .await
-        .map_err(|_| ClusterError::Unavailable)?;
-    let has = |name: &str| {
-        crds.items
-            .iter()
-            .any(|c| c.metadata.name.as_deref() == Some(name))
-    };
-    let vm = has("kubevirts.kubevirt.io");
-    let kv = if vm {
+    // Read the four named registrations, not every CRD and its full schema.
+    let (vm, vpcs, subnets, attachments) = tokio::try_join!(
+        crds.get_metadata_opt("kubevirts.kubevirt.io"),
+        crds.get_metadata_opt("vpcs.kubeovn.io"),
+        crds.get_metadata_opt("subnets.kubeovn.io"),
+        crds.get_metadata_opt("network-attachment-definitions.k8s.cni.cncf.io"),
+    )
+    .map_err(|_| ClusterError::Unavailable)?;
+    let kv = if vm.is_some() {
         let api: Api<DynamicObject> =
             Api::all_with(client.clone(), &api_resource("kubevirt.io/v1", "KubeVirt"));
         let objects = api
@@ -172,9 +170,7 @@ async fn discover(
     } else {
         Value::Null
     };
-    let mut attached_networks = has("vpcs.kubeovn.io")
-        && has("subnets.kubeovn.io")
-        && has("network-attachment-definitions.k8s.cni.cncf.io");
+    let mut attached_networks = vpcs.is_some() && subnets.is_some() && attachments.is_some();
     if attached_networks {
         let daemonsets: Api<k8s_openapi::api::apps::v1::DaemonSet> =
             Api::namespaced(client, "kube-system");
