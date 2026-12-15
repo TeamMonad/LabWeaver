@@ -70,17 +70,26 @@ pub(crate) async fn heartbeat(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) async fn idle_recipients(
+    pool: &PgPool,
+    machine: Uuid,
+) -> Result<Vec<(String, String, Uuid)>, Error> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT s.issuer,s.subject_id,l.owner_id FROM resource.resource_locations l
+         JOIN experiment.classroom_students s ON s.workspace_id=l.owner_id AND s.project_id=l.project_id
+         WHERE l.resource_id=$1 AND l.course_id IS NOT NULL AND l.lifecycle<>'deleted'",
+    ).bind(machine).fetch_all(pool).await?;
+    rows.into_iter()
+        .map(|row| Ok((row.try_get("issuer")?, row.try_get("subject_id")?, row.try_get("owner_id")?)))
+        .collect()
+}
+fn idle_dedupe_key(operation: Uuid, issuer: &str, subject: &str) -> String {
+    format!("classroom.idle:{operation}:{issuer}:{subject}")
+}
 impl Worker {
-    pub(crate) async fn notify_idle(&self, op: Uuid, machine: Uuid) -> Result<(), Error> {
-        let students = sqlx::query(
-            "SELECT DISTINCT s.issuer,s.subject_id,l.owner_id FROM resource.resource_locations l
-             JOIN experiment.classroom_students s ON s.workspace_id=l.owner_id AND s.project_id=l.project_id
-             WHERE l.resource_id=$1 AND l.course_id IS NOT NULL",
-        ).bind(machine).fetch_all(&self.store.pool).await?;
-        for student in students {
-            let subject: String = student.try_get("subject_id")?;
-            let issuer: String = student.try_get("issuer")?;
-            let workspace: Uuid = student.try_get("owner_id")?;
+    pub(crate) async fn notify_idle(&self, operation: Uuid, machine: Uuid) -> Result<(), Error> {
+        let students = idle_recipients(&self.store.pool, machine).await?;
+        for (issuer, subject, workspace) in students {
             let mut headers = http::HeaderMap::new();
             self.outbound_tokens.bearer_auth_for(&mut headers,"labweaver-supervisor",
                 &std::collections::BTreeSet::from(["invoke".into()])).await
@@ -89,7 +98,7 @@ impl Worker {
                 .map_err(|_| Error::invalid("Invalid notification endpoint"))?;
             let response = self.outbound_http.post(target).headers(headers)
                 .json(&contracts::platform::CreateNotification {
-                    dedupe_key: format!("classroom.idle:{op}:{issuer}:{subject}"),
+                    dedupe_key: idle_dedupe_key(operation, &issuer, &subject),
                     issuer,subject,kind:"classroom.idle".into(),title:"实验机器因空闲已停止".into(),
                     body:format!("实验环境 {workspace} 中的机器 {machine} 已自动停止。需要使用时可重新启动。"),
                     link:None,email:false,
@@ -245,5 +254,84 @@ impl Worker {
             let rendered = container::render_container(&plan)?;
             crate::worker::check_quota(&quota,&rendered.data["spec"]["template"]["spec"],if creating {plan.profile.disk_gib} else {0})
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn idle_recipients_are_empty_when_environment_is_reclaimed() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let project = Uuid::now_v7();
+            sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'classroom-idle',$1)")
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            let cluster = Uuid::now_v7();
+            sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary','https://api.invalid','credential','ca','https://access.invalid')")
+                .bind(cluster)
+                .execute(&pool)
+                .await?;
+            let course = Uuid::now_v7();
+            sqlx::query("INSERT INTO experiment.courses(id,name,billing_project_id) VALUES($1,'course',$2)")
+                .bind(course)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            let lab = Uuid::now_v7();
+            sqlx::query("INSERT INTO experiment.labs(id,course_id,project_id,title) VALUES($1,$2,$3,'lab')")
+                .bind(lab)
+                .bind(course)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            let release = Uuid::now_v7();
+            sqlx::query("INSERT INTO experiment.releases(id,lab_id,version,snapshot) VALUES($1,$2,1,'{}')")
+                .bind(release)
+                .bind(lab)
+                .execute(&pool)
+                .await?;
+            let owner = Uuid::now_v7();
+            sqlx::query("INSERT INTO experiment.assignments(id,release_id,project_id,workspace_id,subject_issuer,subject_id,status) VALUES($1,$2,$3,$4,'issuer','student','ready')")
+                .bind(Uuid::now_v7())
+                .bind(release)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let machine = Uuid::now_v7();
+            sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,lifecycle,course_id) VALUES($1,$2,$2,$3,'workspace',$4,'container','stopped',$5)")
+                .bind(machine)
+                .bind(project)
+                .bind(cluster)
+                .bind(owner)
+                .bind(course)
+                .execute(&pool)
+                .await?;
+            assert_eq!(
+                idle_recipients(&pool, machine).await?,
+                vec![("issuer".into(), "student".into(), owner)]
+            );
+            sqlx::query("UPDATE resource.resource_locations SET lifecycle='deleted' WHERE resource_id=$1")
+                .bind(machine)
+                .execute(&pool)
+                .await?;
+            assert!(idle_recipients(&pool, machine).await?.is_empty());
+            sqlx::query("DELETE FROM resource.resource_locations WHERE resource_id=$1")
+                .bind(machine)
+                .execute(&pool)
+                .await?;
+            assert!(idle_recipients(&pool, machine).await?.is_empty());
+            Ok(())
+        })
+        .await
+    }
+    #[test]
+    fn idle_dedupe_key_uses_public_operation_identity() {
+        let operation = Uuid::now_v7();
+        assert_eq!(
+            idle_dedupe_key(operation, "issuer", "student"),
+            format!("classroom.idle:{operation}:issuer:student")
+        );
     }
 }
