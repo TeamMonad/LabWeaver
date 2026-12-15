@@ -105,6 +105,16 @@ export const LXC_VM_DISK_REASON = 'LXC 虚拟机磁盘不含 SSH 服务且需要
 export function lxcVmDisk(image: Pick<Image, 'kind' | 'source'>): boolean {
   return image.kind === 'vm_disk' && 'lxc' in image.source
 }
+export const COURSE_VM_DISK_REASON = '课程路由实验专用磁盘，只能在课程实验里由平台创建'
+// resource-service vm_probe::enroll reserves this declared login for course routing
+// VMs and refuses an ordinary VM create with it, so the ordinary form must not offer it.
+export function courseVmDisk(image: Pick<Image, 'kind' | 'vmCapabilities'>): boolean {
+  return image.kind === 'vm_disk' && image.vmCapabilities?.defaultUser === 'lw-student'
+}
+export function vmDiskReason(image: Pick<Image, 'kind' | 'source' | 'vmCapabilities'>): string | null {
+  if (lxcVmDisk(image)) return LXC_VM_DISK_REASON
+  return courseVmDisk(image) ? COURSE_VM_DISK_REASON : null
+}
 export function vmStateLabel(resource: Resource): string {
   const phase = resource.observation?.phase
   if (resource.status === 'ready' && phase) return phase === 'Running' ? '运行中' : phase
