@@ -490,28 +490,21 @@ fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
         config["ssh_authorized_keys"] = json!(plan.spec.initialization.ssh_authorized_keys);
     }
     if !plan.spec.shared_directories.is_empty() {
-        let mut mounts = Vec::new();
-        let mut runcmd = Vec::new();
-        for (index, shared) in plan.spec.shared_directories.iter().enumerate() {
-            mounts.push(json!([
+        // cloud-init's built-in mounts module creates each mount point,
+        // writes /etc/fstab with nofail and mounts the virtiofs tag once.
+        // Repeating mount in runcmd fails with "already mounted" and leaves
+        // cloud-init in error state.
+        let mounts: Vec<_> = plan.spec.shared_directories.iter().enumerate()
+            .map(|(index, shared)| json!([
                 share_name(index),
                 shared.mount_path,
                 "virtiofs",
                 "defaults,nofail",
                 "0",
                 "0"
-            ]));
-            runcmd.push(json!(["mkdir", "-p", shared.mount_path]));
-            runcmd.push(json!([
-                "mount",
-                "-t",
-                "virtiofs",
-                share_name(index),
-                shared.mount_path
-            ]));
-        }
+            ]))
+            .collect();
         config["mounts"] = json!(mounts);
-        config["runcmd"] = json!(runcmd);
     }
     Ok(format!(
         "#cloud-config\n{}",
