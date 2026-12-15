@@ -26,6 +26,7 @@ examples/xv6-lab/**
 !runtime-images/**
 !docs/usage/**
 **/node_modules
+**/*.tsbuildinfo
 web/dist
 packages/*/dist
 examples/*/dist
