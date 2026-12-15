@@ -14,6 +14,7 @@ use resource_service::{
 use service_runtime::{http_transport, read_secret as secret};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use uuid::Uuid;
+mod virtiofs;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init("resource-service")?;
@@ -124,13 +125,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(sidecar::routes(state, &config.issuer, config.jwt_algorithms).await?)
         .route("/readyz", service_runtime::readiness_handler(pool, expected));
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
+    let admission_listener = tokio::net::TcpListener::bind((listener.local_addr()?.ip(), 9443)).await?;
     let tls = http_transport::load_server_config(
         config.certificate_secret_ref,
         config.private_key_secret_ref,
     )?;
+    let admission = virtiofs::router(config.stage);
     service_runtime::supervise(
         "resource-service",
-        http_transport::serve_tls(listener, application, tls),
+        async move {
+            tokio::try_join!(
+                http_transport::serve_tls(listener, application, Arc::clone(&tls)),
+                http_transport::serve_tls(admission_listener, admission, tls),
+            )
+            .map(|_| ())
+        },
     )
     .await?;
     Ok(())
