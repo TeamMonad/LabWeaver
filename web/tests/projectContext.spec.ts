@@ -711,4 +711,92 @@ describe('AppShell project context', () => {
     expect(document.title).toBe('项目页面 · 项目 X · LabWeaver')
     selector.unmount()
   })
+
+  describe('home first screen', () => {
+    // The deployed home route carries no project scope: the page renders its own entries.
+    const homeRoutes: RouteRecordRaw[] = [
+      { path: '/', component: () => import('@/views/HomeView.vue'), meta: { title: 'LabWeaver' } },
+      ...routes.slice(1),
+    ]
+
+    /** Answers the runtime config read the way a deployment with these features does. */
+    async function deploy(features: 'sandbox' | 'full') {
+      // Imported after mountShell's vi.resetModules() so the page and this read one runtime config.
+      const { loadRuntimeConfig } = await import('@/config/runtime')
+      await loadRuntimeConfig(async () => new Response(JSON.stringify({ features }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      await flushPromises()
+    }
+
+    it('offers courses, experiments and joining a project first when the actor has no project', async () => {
+      listProjects.mockResolvedValue({ data: { items: [], nextCursor: null }, error: undefined })
+      const { wrapper } = await mountShell('/', { routeTable: homeRoutes })
+      await deploy('full')
+
+      const groups = wrapper.findAll('.entry-group')
+      expect(groups.map((group) => group.get('h2').text())).toEqual(['快速开始', '其他功能'])
+      const quick = groups[0].findAll('a.entry')
+      // Joining a course never needs a project, so it stays first.
+      expect(quick.map((link) => link.get('strong').text())).toEqual(['我的课程', '实验与作业', '我的项目'])
+      expect(quick.map((link) => link.attributes('href'))).toEqual(['/experiments/courses', '/experiments/experiments', '/account/projects'])
+      expect(quick[0].text()).toContain('用邀请链接和邀请码加入，或查看任教课程')
+      expect(quick[2].text()).toContain('先创建或加入项目，再启动环境')
+      // Every other authorized entry keeps its original order, exactly once.
+      expect(groups[1].findAll('a.entry').map((link) => link.get('strong').text())).toEqual([
+        'Sandbox 会话', '虚拟机', '任务', '网络', '资源申请', '项目镜像', '工作区', '模板', '评测',
+        '个人资料', 'SSH 公钥', '实验网络', '访问令牌', '通知', 'CLI 下载',
+      ])
+      expect(wrapper.findAll('.home-view h1')).toHaveLength(1)
+      expect(wrapper.findAll('a.entry').map((link) => link.attributes('href') ?? '').some((href) => href.startsWith('/supervisor'))).toBe(false)
+    })
+
+    it('links a project only once the list confirms it, then follows the selected project', async () => {
+      localStorage.setItem('labweaver_project_id', 'project-b')
+      const answerList = heldList()
+      const { wrapper, projects } = await mountShell('/', { awaitList: false, routeTable: homeRoutes })
+      await deploy('full')
+
+      const hrefs = () => wrapper.findAll('a.entry').map((link) => link.attributes('href') ?? '')
+      // The remembered id is not confirmed yet: courses open, and nothing carries the cached id.
+      expect(hrefs()).toContain('/experiments/courses')
+      expect(hrefs()).toContain('/workspaces')
+      expect(hrefs().some((href) => href.includes('projectId'))).toBe(false)
+
+      answerList()
+      await flushPromises()
+      expect(hrefs()).toContain('/workspaces?projectId=project-b')
+      expect(hrefs()).toContain('/sandboxes?projectId=project-b')
+      expect(hrefs()).toContain('/experiments/courses')
+
+      projects.select('project-a')
+      await flushPromises()
+      expect(hrefs()).toContain('/workspaces?projectId=project-a')
+      expect(hrefs().some((href) => href.includes('project-b'))).toBe(false)
+    })
+
+    it('keeps every entry free of a remembered project id when the project list fails', async () => {
+      localStorage.setItem('labweaver_project_id', 'project-b')
+      listProjects.mockResolvedValue(problem(503, 'LW_HTTP_SERVICE_UNAVAILABLE'))
+      const { wrapper } = await mountShell('/', { routeTable: homeRoutes })
+      await deploy('full')
+
+      const hrefs = wrapper.findAll('a.entry').map((link) => link.attributes('href') ?? '')
+      expect(hrefs).toContain('/experiments/courses')
+      expect(hrefs.some((href) => href.includes('projectId'))).toBe(false)
+    })
+
+    it('shows only what a sandbox deployment authorized, without teaching or workspace entries', async () => {
+      const { wrapper } = await mountShell('/', { routeTable: homeRoutes })
+      await deploy('sandbox')
+
+      const groups = wrapper.findAll('.entry-group')
+      expect(groups.map((group) => group.get('h2').text())).toEqual(['快速开始', '其他功能'])
+      expect(groups[0].findAll('a.entry').map((link) => link.get('strong').text())).toEqual(['Sandbox 会话'])
+      expect(groups[1].findAll('a.entry').map((link) => link.get('strong').text())).toEqual([
+        '虚拟机', '任务', '网络', '资源申请', '项目镜像',
+        '个人资料', '我的项目', 'SSH 公钥', '实验网络', '访问令牌', '通知', 'CLI 下载',
+      ])
+      const hrefs = wrapper.findAll('a.entry').map((link) => link.attributes('href') ?? '')
+      expect(hrefs.some((href) => href.startsWith('/experiments') || href.startsWith('/workspaces') || href.startsWith('/supervisor'))).toBe(false)
+    })
+  })
 })

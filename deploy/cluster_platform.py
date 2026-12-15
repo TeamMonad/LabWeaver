@@ -1,9 +1,12 @@
 """Shared M1 platform objects reconciled by cluster-bootstrap.py (never stage-only)."""
 import json
+import re
 
 import yaml
 
 USER_RUNTIME = {'labweaver.io/user-runtime': 'true'}
+GPU_PRODUCT_LABEL = 'nvidia.com/gpu.product'
+GPU_PRODUCT_VALUE = re.compile(r'^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$')
 NFS_MOUNT_OPTIONS = ['nfsvers=4.2', 'hard', 'timeo=600', 'retrans=2']
 CLUSTER_NO_PROXY = '10.0.0.0/8,10.96.0.0/12,.svc,.cluster.local,127.0.0.1,localhost'
 MONITORING = {'release': 'monitoring'}
@@ -19,14 +22,44 @@ def runtimeclasses(apply):
         apply({'apiVersion': 'node.k8s.io/v1', 'kind': 'RuntimeClass', 'metadata': {'name': name}, 'handler': handler, 'scheduling': {'nodeSelector': selector}})
 
 
+def gpu_product_label(products):
+    """Map observed host GPU product names to one Kubernetes label value, or reject."""
+    if not isinstance(products, list):
+        raise ValueError('worker probe facts gpuProducts must be a list')
+    if not products:
+        raise ValueError('verified GPU worker must report GPU products')
+    if any(not isinstance(product, str) for product in products):
+        raise ValueError('worker probe facts gpuProducts must contain strings')
+    if len(set(products)) != 1:
+        raise ValueError('GPU worker reports mixed products: ' + ', '.join(sorted(set(products))))
+    product = products[0]
+    if not product or product.lower() == 'unknown':
+        raise ValueError('GPU product must not be empty or unknown')
+    if product != product.strip() or any(char.isspace() and char != ' ' for char in product):
+        raise ValueError('GPU product has invalid whitespace: ' + repr(product))
+    value = product.replace(' ', '-')
+    if len(value) > 63 or not GPU_PRODUCT_VALUE.fullmatch(value):
+        raise ValueError('GPU product is not a valid Kubernetes label value: ' + repr(product))
+    return value
+
+
 def node_labels(kubectl, receipt, facts):
     """Reconcile bootstrap-owned worker labels from per-node probe facts (UID + resourceVersion fenced)."""
     retained = {o['uid'] for o in receipt['retainedObjects'] if o['kind'] == 'Node'}
     nodes = json.loads(kubectl('get', 'nodes', '-o', 'json'))['items']
     applied = []
+    pending = []
     for fact in facts:
         if not isinstance(fact.get('gpu'), bool) or not isinstance(fact.get('egressDirect'), bool):
             raise ValueError('worker probe facts must carry boolean gpu/egressDirect')
+        products = fact.get('gpuProducts', [])
+        if not isinstance(products, list):
+            raise ValueError('worker probe facts gpuProducts must be a list')
+        product = None
+        if fact['gpu']:
+            product = gpu_product_label(products)
+        elif products:
+            raise ValueError('non-GPU worker must not report GPU products')
         node = [n for n in nodes if any(a['address'] == fact['address'] for a in n['status']['addresses'])]
         if len(node) != 1 or node[0]['metadata']['uid'] not in retained:
             raise ValueError('worker node for ' + fact['address'] + ' is missing or not in the retained UID inventory')
@@ -39,10 +72,18 @@ def node_labels(kubectl, receipt, facts):
             else:
                 labels.pop(key, None)
         labels.setdefault('labweaver.io/node-group', 'general')
+        if product is not None:
+            if GPU_PRODUCT_LABEL in labels:
+                if labels[GPU_PRODUCT_LABEL] != product:
+                    raise ValueError(meta['name'] + ' existing ' + GPU_PRODUCT_LABEL + ' ' + repr(labels[GPU_PRODUCT_LABEL]) + ' conflicts with observed product ' + product)
+            else:
+                labels[GPU_PRODUCT_LABEL] = product
         if labels != meta.get('labels', {}):
-            patch = [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}, {'op': 'replace', 'path': '/metadata/labels', 'value': labels}]
-            kubectl('patch', 'node', meta['name'], '--type=json', '-p', json.dumps(patch))
+            pending.append((meta, labels))
         applied.append({'node': meta['name'], 'uid': meta['uid'], 'gpuNode': fact['gpu'], 'egressDirect': fact['egressDirect']})
+    for meta, labels in pending:
+        patch = [{'op': 'test', 'path': '/metadata/uid', 'value': meta['uid']}, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': meta['resourceVersion']}, {'op': 'replace', 'path': '/metadata/labels', 'value': labels}]
+        kubectl('patch', 'node', meta['name'], '--type=json', '-p', json.dumps(patch))
     return applied
 
 
