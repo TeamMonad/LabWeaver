@@ -21,8 +21,9 @@
       ansible.builtin.command: {argv: [uname, -r]}
       register: v3_kernel
       changed_when: false
-    - name: Detect a GPU bound to the host NVIDIA driver (VFIO-bound GPUs are not runtime GPUs)
-      ansible.builtin.command: {argv: [nvidia-smi, -L]}
+    - name: Detect host NVIDIA GPU products (VFIO-bound GPUs are not runtime GPUs)
+      ansible.builtin.command:
+        argv: [nvidia-smi, --query-gpu=name, '--format=csv,noheader']
       register: v3_nvidia
       failed_when: false
       changed_when: false
@@ -36,8 +37,11 @@
       ansible.builtin.set_fact:
         v3_runtime_fact:
           address: "{{ ansible_host }}"
-          gpu: "{{ v3_nvidia.rc == 0 and 'GPU 0:' in v3_nvidia.stdout }}"
+          gpu: "{{ v3_gpu_products | length > 0 }}"
+          gpuProducts: "{{ v3_gpu_products }}"
           egressDirect: "{{ v3_egress.stdout | trim == '200' }}"
+      vars:
+        v3_gpu_products: "{{ ((v3_nvidia.stdout_lines | default([])) | map('trim') | list) if v3_nvidia.rc == 0 else [] }}"
     - name: Create an empty controller directory for the downloaded moby profile
       ansible.builtin.tempfile: {state: directory, prefix: lw-moby-seccomp-}
       register: v3_seccomp_download
