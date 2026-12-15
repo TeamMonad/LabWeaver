@@ -51,7 +51,8 @@
             apply: true
             server_side_apply:
               field_manager: labweaver-kueue-bootstrap
-            definition: "{{ item | combine({'spec': {'template': {'spec': {'containers': [item.spec.template.spec.containers[0] | combine({'image': versions.kueue.image})]}}}}, recursive=True) }}"
+            # Both workers cache the locked digest. Do not block admission on a registry lookup.
+            definition: "{{ item | combine({'spec': {'template': {'spec': {'containers': [item.spec.template.spec.containers[0] | combine({'image': versions.kueue.image, 'imagePullPolicy': 'IfNotPresent'})]}}}}, recursive=True) }}"
           loop: "{{ kueue_documents | selectattr('kind', 'equalto', 'Deployment') | list }}"
           loop_control:
             label: "{{ item.metadata.name }}"
