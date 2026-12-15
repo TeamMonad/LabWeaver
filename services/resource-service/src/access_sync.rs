@@ -11,7 +11,11 @@ pub struct Feed<'a> {
     pub tokens: &'a auth::ServiceTokenClient,
     pub supervisor: &'a url::Url,
 }
-pub async fn sync(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
+/// Fetches and applies the supervisor access snapshot (project memberships and
+/// subject SSH keys) without republishing every project's Kubernetes Secret.
+/// Callers that are about to freeze or validate credentials use this to avoid
+/// waiting for the periodic [`INTERVAL`] tick.
+pub async fn refresh(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
     let since: i64 = sqlx::query_scalar("SELECT revision FROM resource.access_cursor")
         .fetch_one(pool)
         .await?;
@@ -26,6 +30,11 @@ pub async fn sync(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    u64::try_from(revision).map_err(|_| Error::invalid("Invalid stored access revision"))
+}
+
+pub async fn sync(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
+    let revision = refresh(pool, feed).await?;
     // The Secret is idempotent and cheap to reconcile; a failure here must not
     // undo or block the membership sync above.
     if let Err(error) = crate::keys::sync_bound_project_secrets(pool).await {
@@ -34,7 +43,7 @@ pub async fn sync(pool: &PgPool, feed: &Feed<'_>) -> Result<u64, Error> {
             diagnostic_code = %error.code
         );
     }
-    u64::try_from(revision).map_err(|_| Error::invalid("Invalid stored access revision"))
+    Ok(revision)
 }
 async fn fetch(feed: &Feed<'_>, since: u64) -> Result<AccessSnapshot, Error> {
     let mut target = feed
