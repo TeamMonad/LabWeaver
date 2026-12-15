@@ -25,6 +25,7 @@ use kube::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
+use uuid::Uuid;
 const API_VERSION: &str = "kueue.x-k8s.io/v1beta2";
 const FIELD_MANAGER: &str = "labweaver-resource-queues";
 const COVERED: [&str; 5] = [
@@ -42,9 +43,37 @@ pub fn cluster_queue_name(stage: Stage) -> String {
 pub fn flavor_name(stage: Stage, group: &str) -> String {
     format!("lw-{}-{group}", stage.as_str())
 }
+fn disabled_values(
+    cpu: &str,
+    memory: &str,
+    ephemeral_storage: &str,
+    gpu: u32,
+    gpu_shared: u32,
+) -> bool {
+    cpu == "0" && memory == "0" && ephemeral_storage == "0" && gpu == 0 && gpu_shared == 0
+}
+#[must_use]
+pub fn disabled(quota: &QueueQuota) -> bool {
+    disabled_values(
+        &quota.cpu,
+        &quota.memory,
+        &quota.ephemeral_storage,
+        quota.gpu,
+        quota.gpu_shared,
+    )
+}
 fn validate(group: &str, body: &PutQueueQuota) -> Result<(), Error> {
     if !contracts::names::node_group(group) {
         return Err(Error::invalid("Invalid node group name"));
+    }
+    if disabled_values(
+        &body.cpu,
+        &body.memory,
+        &body.ephemeral_storage,
+        body.gpu,
+        body.gpu_shared,
+    ) {
+        return Ok(());
     }
     if !valid_quantity(&body.cpu, false)
         || !valid_quantity(&body.memory, true)
@@ -100,6 +129,7 @@ pub fn render_cluster_queue(
 ) -> Result<DynamicObject, CoreError> {
     let flavors: Vec<Value> = quotas
         .iter()
+        .filter(|q| !disabled(q))
         .map(|q| {
             let values = [
                 json!(q.cpu),
@@ -112,13 +142,18 @@ pub fn render_cluster_queue(
                 "resources":COVERED.iter().zip(values).map(|(name, quota)| json!({"name":name,"nominalQuota":quota})).collect::<Vec<_>>()})
         })
         .collect();
+    let resource_groups = if flavors.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({"coveredResources":COVERED,"flavors":flavors})]
+    };
     dynamic(
         API_VERSION,
         "ClusterQueue",
         json!({"metadata":{"name":cluster_queue_name(stage),"labels":labels(stage)},
             "spec":{"namespaceSelector":{"matchLabels":{"labweaver.io/stage":stage.as_str()}},
                 "queueingStrategy":"BestEffortFIFO",
-                "resourceGroups":[{"coveredResources":COVERED,"flavors":flavors}]}}),
+                "resourceGroups":resource_groups}}),
     )
 }
 async fn apply(worker: &Worker, object: &DynamicObject) -> Result<(), CoreError> {
@@ -160,7 +195,7 @@ pub async fn converge(worker: &Worker) -> Result<(), Error> {
     if rows.is_empty() || (!missing && rows.iter().all(|q| q.applied)) {
         return Ok(());
     }
-    for q in &rows {
+    for q in rows.iter().filter(|q| !disabled(q)) {
         apply(worker, &render_flavor(worker.stage, &q.node_group)?).await?;
     }
     apply(worker, &render_cluster_queue(worker.stage, &rows)?).await?;
@@ -538,41 +573,341 @@ pub async fn admin_list(
         workloads,
     }))
 }
+async fn put_quota(
+    pool: &sqlx::PgPool,
+    actor: &Actor,
+    group: &str,
+    expected: i64,
+    body: &PutQueueQuota,
+    raw: &Value,
+) -> Result<QueueQuota, Error> {
+    let result = async {
+        validate(group, body)?;
+        let disabled = disabled_values(
+            &body.cpu,
+            &body.memory,
+            &body.ephemeral_storage,
+            body.gpu,
+            body.gpu_shared,
+        );
+        if disabled && expected == 0 {
+            return Err(Error::conflict(
+                "Only an existing queue quota can be disabled",
+            ));
+        }
+        let int =
+            |value: u32| i32::try_from(value).map_err(|_| Error::invalid("Quota too large"));
+        let mut tx = pool.begin().await?;
+        if disabled {
+            let rows = sqlx::query("SELECT node_group,revision,(cpu='0' AND memory='0' AND ephemeral_storage='0' AND gpu=0 AND gpu_shared=0) AS disabled FROM resource.queue_quotas ORDER BY node_group FOR UPDATE")
+                .fetch_all(&mut *tx)
+                .await?;
+            let mut target_exists = false;
+            let mut other_enabled = false;
+            for row in rows {
+                let name: String = row.try_get("node_group")?;
+                if name == group {
+                    target_exists = true;
+                    if row.try_get::<i64, _>("revision")? != expected {
+                        return Err(Error::conflict("If-Match revision is stale"));
+                    }
+                } else if !row.try_get::<bool, _>("disabled")? {
+                    other_enabled = true;
+                }
+            }
+            if !target_exists {
+                return Err(Error::conflict("If-Match revision is stale"));
+            }
+            if !other_enabled {
+                return Err(Error::conflict(
+                    "At least one enabled queue quota must remain",
+                ));
+            }
+        }
+        let query = if expected == 0 {
+            "INSERT INTO resource.queue_quotas(node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (node_group) DO NOTHING"
+        } else {
+            "UPDATE resource.queue_quotas SET cpu=$2,memory=$3,ephemeral_storage=$4,gpu=$5,gpu_shared=$6,revision=revision+1,updated_at=now() WHERE node_group=$1 AND revision=$7"
+        };
+        let affected = sqlx::query(query)
+            .bind(group)
+            .bind(&body.cpu)
+            .bind(&body.memory)
+            .bind(&body.ephemeral_storage)
+            .bind(int(body.gpu)?)
+            .bind(int(body.gpu_shared)?)
+            .bind(expected)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if affected == 0 {
+            return Err(Error::conflict("If-Match revision is stale"));
+        }
+        let row = sqlx::query("SELECT node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared,revision,provisioned_revision FROM resource.queue_quotas WHERE node_group=$1")
+            .bind(group)
+            .fetch_one(&mut *tx)
+            .await?;
+        let updated = quota(&row)?;
+        sqlx::query("INSERT INTO resource.admin_operations(id,kind,target,actor,body,status,failure) VALUES($1,'queue.update',$2,$3,$4,'succeeded',NULL)")
+            .bind(Uuid::now_v7())
+            .bind(group)
+            .bind(json!({"issuer":actor.issuer,"subject":actor.subject,"clientId":actor.client_id}))
+            .bind(raw)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+    .await;
+    match result {
+        Ok(updated) => Ok(updated),
+        Err(error) => {
+            let failure = json!({"code": error.code, "detail": error.detail});
+            sqlx::query("INSERT INTO resource.admin_operations(id,kind,target,actor,body,status,failure) VALUES($1,'queue.update',$2,$3,$4,'failed',$5)")
+                .bind(Uuid::now_v7())
+                .bind(group)
+                .bind(json!({"issuer":actor.issuer,"subject":actor.subject,"clientId":actor.client_id}))
+                .bind(raw)
+                .bind(Some(failure))
+                .execute(pool)
+                .await?;
+            Err(error)
+        }
+    }
+}
 pub async fn admin_put(
     State(s): State<Arc<ApiState>>,
     Extension(a): Extension<Actor>,
     Path(group): Path<String>,
     h: HeaderMap,
-    MutationJson { typed: body, .. }: MutationJson<PutQueueQuota>,
+    MutationJson { typed: body, raw }: MutationJson<PutQueueQuota>,
 ) -> Result<Json<QueueQuota>, Error> {
     if !a.admin {
         return Err(Error::forbidden());
     }
     let expected = expected_revision(&h)?;
-    validate(&group, &body)?;
-    let int = |value: u32| i32::try_from(value).map_err(|_| Error::invalid("Quota too large"));
-    let query = if expected == 0 {
-        "INSERT INTO resource.queue_quotas(node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (node_group) DO NOTHING"
-    } else {
-        "UPDATE resource.queue_quotas SET cpu=$2,memory=$3,ephemeral_storage=$4,gpu=$5,gpu_shared=$6,revision=revision+1,updated_at=now() WHERE node_group=$1 AND revision=$7"
-    };
-    let affected = sqlx::query(query)
-        .bind(&group)
-        .bind(&body.cpu)
-        .bind(&body.memory)
-        .bind(&body.ephemeral_storage)
-        .bind(int(body.gpu)?)
-        .bind(int(body.gpu_shared)?)
-        .bind(expected)
-        .execute(&s.store.pool)
-        .await?
-        .rows_affected();
-    if affected == 0 {
-        return Err(Error::conflict("If-Match revision is stale"));
+    Ok(Json(
+        put_quota(&s.store.pool, &a, &group, expected, &body, &raw).await?,
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::Actor;
+    use persistence::mutation::MutationScope;
+
+    fn queue_quota(
+        node_group: &str,
+        cpu: &str,
+        memory: &str,
+        ephemeral_storage: &str,
+        gpu: u32,
+        gpu_shared: u32,
+    ) -> QueueQuota {
+        QueueQuota {
+            node_group: node_group.into(),
+            cpu: cpu.into(),
+            memory: memory.into(),
+            ephemeral_storage: ephemeral_storage.into(),
+            gpu,
+            gpu_shared,
+            revision: 1,
+            applied: true,
+        }
     }
-    let row = sqlx::query("SELECT node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared,revision,provisioned_revision FROM resource.queue_quotas WHERE node_group=$1")
-        .bind(&group)
-        .fetch_one(&s.store.pool)
-        .await?;
-    Ok(Json(quota(&row)?))
+    fn put(cpu: &str, memory: &str, ephemeral_storage: &str, gpu: u32, gpu_shared: u32) -> PutQueueQuota {
+        PutQueueQuota {
+            cpu: cpu.into(),
+            memory: memory.into(),
+            ephemeral_storage: ephemeral_storage.into(),
+            gpu,
+            gpu_shared,
+        }
+    }
+    fn actor() -> Actor {
+        Actor {
+            issuer: "labweaver".into(),
+            subject: "admin".into(),
+            client_id: "test".into(),
+            admin: true,
+            scope: MutationScope::User {
+                issuer: "labweaver".into(),
+                client_id: "test".into(),
+                subject: "admin".into(),
+            },
+            service: None,
+            mapped_project: None,
+            caller: None,
+            delegation: HeaderMap::new(),
+            continuation: None,
+        }
+    }
+    #[test]
+    fn all_zero_is_the_only_zero_quota_form() {
+        let disabled = put("0", "0", "0", 0, 0);
+        assert!(validate("acc-v014-nogroup", &disabled).is_ok());
+        assert!(validate("general", &put("16", "64Gi", "100Gi", 0, 0)).is_ok());
+        for invalid in [
+            put("0", "64Gi", "100Gi", 0, 0),
+            put("16", "0", "100Gi", 0, 0),
+            put("16", "64Gi", "0", 0, 0),
+            put("0", "0", "0", 1, 0),
+            put("0", "0", "0", 0, 1),
+            put("0m", "0", "0", 0, 0),
+        ] {
+            let error = validate("general", &invalid).unwrap_err();
+            assert_eq!(error.code, "invalid_argument");
+        }
+        assert!(validate("Invalid Group", &disabled).is_err());
+    }
+    #[test]
+    fn disabled_quotas_do_not_render_selectable_flavors() {
+        let disabled = queue_quota("acc-v014-nogroup", "0", "0", "0", 0, 0);
+        let queue = render_cluster_queue(
+            Stage::Dev,
+            &[
+                disabled.clone(),
+                queue_quota("general", "16", "64Gi", "100Gi", 0, 0),
+                queue_quota("gpu", "8", "32Gi", "100Gi", 2, 8),
+            ],
+        )
+        .unwrap();
+        let flavors = queue.data["spec"]["resourceGroups"][0]["flavors"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            flavors
+                .iter()
+                .map(|flavor| flavor["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["lw-dev-general", "lw-dev-gpu"]
+        );
+        assert_eq!(flavors[0]["resources"][0]["nominalQuota"], json!("16"));
+        assert!(nominal_limits(Stage::Dev, &queue.data, Some("acc-v014-nogroup")).is_none());
+        assert_eq!(
+            nominal_limits(Stage::Dev, &queue.data, None).unwrap()["cpu"].0,
+            16_000
+        );
+        let active_only = render_cluster_queue(
+            Stage::Dev,
+            &[
+                queue_quota("general", "16", "64Gi", "100Gi", 0, 0),
+                queue_quota("gpu", "8", "32Gi", "100Gi", 2, 8),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            queue.data["spec"]["resourceGroups"],
+            active_only.data["spec"]["resourceGroups"]
+        );
+        let none_enabled = render_cluster_queue(Stage::Dev, &[disabled]).unwrap();
+        assert_eq!(none_enabled.data["spec"]["resourceGroups"], json!([]));
+    }
+    #[tokio::test]
+    async fn admin_disable_keeps_revision_and_records_audit() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            sqlx::query("INSERT INTO resource.queue_quotas(node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared) VALUES('gpu','8','32Gi','100Gi',2,8)")
+                .execute(&pool)
+                .await?;
+            let raw = json!({"cpu":"0","memory":"0","ephemeralStorage":"0","gpu":0,"gpuShared":0});
+            let body: PutQueueQuota = serde_json::from_value(raw.clone())?;
+            let updated = put_quota(&pool, &actor(), "general", 1, &body, &raw).await?;
+            assert!(disabled(&updated));
+            assert_eq!(updated.revision, 2);
+            assert_eq!(updated.node_group, "general");
+            let row = sqlx::query("SELECT cpu,memory,ephemeral_storage,gpu,gpu_shared,revision FROM resource.queue_quotas WHERE node_group='general'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(row.try_get::<String, _>("cpu")?, "0");
+            assert_eq!(row.try_get::<String, _>("memory")?, "0");
+            assert_eq!(row.try_get::<String, _>("ephemeral_storage")?, "0");
+            assert_eq!(row.try_get::<i32, _>("gpu")?, 0);
+            assert_eq!(row.try_get::<i32, _>("gpu_shared")?, 0);
+            assert_eq!(row.try_get::<i64, _>("revision")?, 2);
+            let audit = sqlx::query("SELECT kind,target,status,actor,body,failure FROM resource.admin_operations WHERE kind='queue.update' AND target='general'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(audit.try_get::<String, _>("kind")?, "queue.update");
+            assert_eq!(audit.try_get::<String, _>("target")?, "general");
+            assert_eq!(audit.try_get::<String, _>("status")?, "succeeded");
+            assert_eq!(audit.try_get::<Value, _>("body")?, raw);
+            assert_eq!(audit.try_get::<Value, _>("actor")?, json!({"issuer":"labweaver","subject":"admin","clientId":"test"}));
+            assert!(audit.try_get::<Option<Value>, _>("failure")?.is_none());
+            let stale = put_quota(&pool, &actor(), "general", 1, &body, &raw).await.unwrap_err();
+            assert_eq!(stale.status, StatusCode::CONFLICT);
+            let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.admin_operations WHERE kind='queue.update' AND target='general' AND status='failed'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(failed, 1);
+            let revision: i64 = sqlx::query_scalar("SELECT revision FROM resource.queue_quotas WHERE node_group='general'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(revision, 2);
+            Ok(())
+        })
+        .await
+    }
+    #[tokio::test]
+    async fn cannot_disable_last_or_create_a_disabled_quota() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let raw = json!({"cpu":"0","memory":"0","ephemeralStorage":"0","gpu":0,"gpuShared":0});
+            let body: PutQueueQuota = serde_json::from_value(raw.clone())?;
+            let last = put_quota(&pool, &actor(), "general", 1, &body, &raw)
+                .await
+                .unwrap_err();
+            assert_eq!(last.status, StatusCode::CONFLICT);
+            assert!(last.detail.contains("At least one enabled"));
+            let missing = put_quota(&pool, &actor(), "missing", 0, &body, &raw)
+                .await
+                .unwrap_err();
+            assert_eq!(missing.status, StatusCode::CONFLICT);
+            assert!(missing.detail.contains("existing queue quota"));
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.queue_quotas")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(rows, 1);
+            let revision: i64 = sqlx::query_scalar("SELECT revision FROM resource.queue_quotas WHERE node_group='general'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(revision, 1);
+            let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.admin_operations WHERE kind='queue.update' AND status='failed'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(failed, 2);
+            Ok(())
+        })
+        .await
+    }
+    #[tokio::test]
+    async fn concurrent_disables_cannot_remove_the_last_enabled_quota() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            sqlx::query("INSERT INTO resource.queue_quotas(node_group,cpu,memory,ephemeral_storage,gpu,gpu_shared) VALUES('extra','8','32Gi','100Gi',0,0)")
+                .execute(&pool)
+                .await?;
+            let raw = json!({"cpu":"0","memory":"0","ephemeralStorage":"0","gpu":0,"gpuShared":0});
+            let body: PutQueueQuota = serde_json::from_value(raw.clone())?;
+            let actor = actor();
+            let first = put_quota(&pool, &actor, "general", 1, &body, &raw);
+            let second = put_quota(&pool, &actor, "extra", 1, &body, &raw);
+            let (first, second) = tokio::join!(first, second);
+            let results = [first, second];
+            assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+            for result in results {
+                match result {
+                    Ok(quota) => assert!(disabled(&quota)),
+                    Err(error) => assert_eq!(error.status, StatusCode::CONFLICT),
+                }
+            }
+            let enabled: i64 = sqlx::query_scalar("SELECT count(*) FROM resource.queue_quotas WHERE NOT (cpu='0' AND memory='0' AND ephemeral_storage='0' AND gpu=0 AND gpu_shared=0)")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(enabled, 1);
+            let audit: (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='failed') FROM resource.admin_operations WHERE kind='queue.update'")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(audit, (1, 1));
+            Ok(())
+        })
+        .await
+    }
 }
