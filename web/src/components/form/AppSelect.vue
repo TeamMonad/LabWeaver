@@ -29,7 +29,7 @@
             :disabled="option.disabled"
             class="app-select__item"
           >
-            <SelectItemText>{{ option.label }}</SelectItemText>
+            <SelectItemText class="app-select__label">{{ option.label }}</SelectItemText>
             <SelectItemIndicator class="app-select__check">
               <SvgIcon name="check" size="sm" aria-hidden="true" />
             </SelectItemIndicator>
@@ -178,6 +178,10 @@ function onNativeChange(event: Event) {
 .app-select__content {
   z-index: var(--app-z-overlay);
   min-width: var(--reka-select-trigger-width);
+  /* reka sizes the popper wrapper to max-content; cap the panel at the width
+     floating-ui measured as free on this axis so a long option cannot push it
+     off-screen (unset before positioning → no cap, as before). */
+  max-inline-size: var(--reka-select-content-available-width);
   max-height: min(360px, var(--reka-select-content-available-height));
   overflow: hidden;
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -188,6 +192,8 @@ function onNativeChange(event: Event) {
   animation: app-select-in var(--motion-duration-fast) var(--motion-ease-out);
 }
 .app-select__viewport { padding: var(--space-1); }
+/* A label longer than the panel wraps inside the option instead of widening it. */
+.app-select__label { min-inline-size: 0; overflow-wrap: anywhere; }
 .app-select__item {
   position: relative;
   display: flex;

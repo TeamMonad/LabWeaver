@@ -223,7 +223,7 @@ class SeedTests(unittest.TestCase):
             with self.assertRaisesRegex(seed.SeedError, '课程池'):
                 seed.routing_reservations(course, {**approval, 'available': {**available, **change}})
 
-    def test_p40_proof_must_match_the_execution_and_immutable_import_even_after_stop(self):
+    def test_p40_proof_must_match_the_execution_and_immutable_import_after_stop_or_delete(self):
         digest = 'registry.example.org/labweaver/pytorch-cu126@sha256:' + 'f' * 64
         rid, eid = '019640db-5387-7f24-83d4-c0c984192638', '019640db-5387-7f24-83d4-c0c984192639'
         check = {'torch': '2.14.1+cu126', 'cuda': '12.6', 'device': 'Tesla P40', 'capability': [6, 1],
@@ -239,17 +239,53 @@ class SeedTests(unittest.TestCase):
         image = {'kind': 'container', 'status': 'ready', 'projectId': 'lab', 'imageId': 'import',
                  'digest': digest, 'source': {'harbor': {'reference': digest}}}
         profile = {'imageId': 'import', 'gpu': {'mode': 'exclusive', 'count': 1}, 'nodeGroup': 'labs'}
-        resource = {'kind': 'container', 'status': 'stopped', 'resourceId': rid, 'projectId': 'lab',
-                    'spec': {'profile': profile}}
+        stopped = {'kind': 'container', 'status': 'stopped', 'resourceId': rid, 'projectId': 'lab',
+                   'spec': {'profile': profile}}
+        deleted = {**stopped, 'status': 'deleted'}
         execution = {'state': 'succeeded', 'resourceId': rid, 'executionId': eid, 'exitCode': 0, 'shell': None,
                      'argv': ['/usr/local/bin/check-pytorch-p40'], 'outputAvailable': True,
                      'stdout': {'truncated': False, 'text': json.dumps(check)}}
-        self.assertTrue(seed.p40_evidence(approved, [image], resource, execution))
-        for change in ({'resourceId': eid}, {'argv': ['echo', json.dumps(check)]}, {'outputAvailable': False},
-                       {'stdout': {'truncated': False, 'text': '{}'}}, {'exitCode': 1}):
-            self.assertFalse(seed.p40_evidence(approved, [image], resource, {**execution, **change}))
-        for change in ({'projectId': None}, {'digest': 'other'}, {'source': {'builtin': {'name': 'pytorch-cu126'}}}):
-            self.assertFalse(seed.p40_evidence(approved, [{**image, **change}], resource, execution))
+        released = {**execution, 'outputAvailable': False}
+        self.assertTrue(seed.p40_evidence(approved, [image], stopped, execution))
+        self.assertTrue(seed.p40_evidence(approved, [image], {**stopped, 'status': 'ready'}, execution))
+        self.assertTrue(seed.p40_evidence(approved, [image], deleted, released))
+        # Live containers still require available output; deleted ones require its release marker.
+        self.assertFalse(seed.p40_evidence(approved, [image], stopped, released))
+        self.assertFalse(seed.p40_evidence(approved, [image], deleted, execution))
+        # Deleted history must retain the complete receipt, original spec, identity and grant.
+        for change in ({'resourceId': eid}, {'executionId': rid}, {'state': 'failed'}, {'state': 'running'},
+                       {'exitCode': 1}, {'exitCode': None}, {'exitCode': False},
+                       {'argv': ['echo', json.dumps(check)]}, {'argv': None}, {'shell': 'sh'},
+                       {'stdout': {'truncated': False, 'text': ''}},
+                       {'stdout': {'truncated': False, 'text': ' '}},
+                       {'stdout': {'truncated': False, 'text': json.dumps(check)[:-1]}},
+                       {'stdout': {'truncated': True, 'text': json.dumps(check)}},
+                       {'stdout': {'truncated': False, 'text': '{}'}},
+                       {'stdout': {'text': json.dumps(check)}}, {'stdout': None}):
+            self.assertFalse(seed.p40_evidence(approved, [image], deleted, {**released, **change}))
+        for change in ({'kind': 'vm'}, {'status': 'ready'}, {'status': 'failed'}, {'status': 'creating'},
+                       {'status': 'deleting'}, {'resourceId': eid}, {'projectId': None},
+                       {'spec': {}}, {'spec': None}, {'spec': {'profile': {**profile, 'sudo': True}}},
+                       {'spec': {'profile': {**profile, 'nodeGroup': 'other'}}},
+                       {'spec': {'profile': {**profile, 'gpu': {'mode': 'time_slice', 'count': 1}}}},
+                       {'spec': {'profile': {**profile, 'gpu': {'mode': 'exclusive', 'count': 2}}}},
+                       {'spec': {'profile': {**profile, 'gpu': None}}}):
+            self.assertFalse(seed.p40_evidence(approved, [image], {**deleted, **change}, released))
+        for change in ({'projectId': None}, {'projectId': 'other'}, {'digest': 'other'}, {'digest': None},
+                       {'status': 'disabled'}, {'kind': 'vm_disk'}, {'imageId': 'other'},
+                       {'source': {'builtin': {'name': 'pytorch-cu126'}}},
+                       {'source': {'harbor': {'reference': digest[:-1] + '0'}}}, {'source': {}}):
+            self.assertFalse(seed.p40_evidence(approved, [{**image, **change}], deleted, released))
+        for change in ({'imageDigest': 'other'}, {'nodeGroup': 'other'}, {'mode': 'time_slice'},
+                       {'resourceId': eid}, {'executionId': rid}, {'check': {**check, 'device': 'Tesla V100'}},
+                       {'check': {}}):
+            self.assertFalse(seed.p40_evidence({**approved, **change}, [image], deleted, released))
+        self.assertFalse(seed.p40_evidence({}, [image], deleted, released))
+        self.assertFalse(seed.p40_evidence(approved, [image], {}, released))
+        self.assertFalse(seed.p40_evidence(approved, [image], deleted, {}))
+        self.assertFalse(seed.p40_evidence(approved, [], deleted, released))
+        self.assertFalse(seed.p40_evidence(approved, [None, {}], deleted, released))
+        self.assertFalse(seed.p40_evidence(approved, [image], deleted, released | {'outputAvailable': None}))
 
     def test_p40_never_selects_a_different_mode_or_a_mixed_gpu_group(self):
         digest = 'registry.example.org/labweaver/pytorch-cu126@sha256:' + 'f' * 64

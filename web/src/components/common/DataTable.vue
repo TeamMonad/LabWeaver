@@ -114,6 +114,10 @@ function formatCell(value: unknown): string {
 <style scoped>
 .data-table {
   overflow-x: auto;
+  /* The 600px table must scroll inside this box, not set the min-content width of
+     every ancestor: without inline-size containment a wrapping grid or flex track
+     grows to the table and drags the whole page past a phone viewport. */
+  contain: inline-size;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-large);
   background: var(--md-sys-color-surface);

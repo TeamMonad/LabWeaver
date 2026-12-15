@@ -272,22 +272,48 @@ def xv6_template(image):
 def p40_evidence(grant, images, resource, execution):
     # A project Harbor import is immutable. A builtin ID, in contrast, can point
     # to a newer digest after a rollout and cannot substantiate an old execution.
-    if (resource['kind'] != 'container' or resource['status'] not in ('ready', 'stopped')
-            or resource['resourceId'] != grant['resourceId'] or execution['resourceId'] != resource['resourceId']
-            or execution['executionId'] != grant['executionId'] or execution['state'] != 'succeeded'
-            or execution['exitCode'] != 0 or not execution['outputAvailable'] or execution['stdout']['truncated']
-            or execution['shell'] is not None or execution['argv'] != ['/usr/local/bin/check-pytorch-p40']):
+    # Deleting the checked container keeps the authenticated historical receipt
+    # (argv, state, exitCode, stdout); only live output events become unavailable.
+    if (not all(isinstance(value, dict) for value in (grant, resource, execution))
+            or not all(isinstance(grant.get(key), str) and grant[key]
+                       for key in ('imageDigest', 'nodeGroup', 'resourceId', 'executionId'))
+            or grant.get('mode') not in ('exclusive', 'time_slice')
+            or not isinstance(grant.get('check'), dict) or not grant['check']):
         return False
-    profile = resource['spec']['profile']
-    if (profile.get('sudo', False) or profile.get('nodeGroup') != grant['nodeGroup']
+    status = resource.get('status')
+    project = resource.get('projectId')
+    digest = grant['imageDigest']
+    if (status not in ('ready', 'stopped', 'deleted') or resource.get('kind') != 'container'
+            or not isinstance(project, str) or not project
+            or resource.get('resourceId') != grant['resourceId']
+            or execution.get('resourceId') != resource.get('resourceId')
+            or execution.get('executionId') != grant['executionId']
+            or execution.get('state') != 'succeeded'
+            or type(execution.get('exitCode')) is not int or execution.get('exitCode') != 0
+            or execution.get('outputAvailable') is not (status != 'deleted')
+            or execution.get('shell') is not None
+            or execution.get('argv') != ['/usr/local/bin/check-pytorch-p40']):
+        return False
+    stdout = execution.get('stdout')
+    if (not isinstance(stdout, dict) or stdout.get('truncated') is not False
+            or not isinstance(stdout.get('text'), str) or not stdout['text'].strip()):
+        return False
+    spec = resource.get('spec')
+    profile = spec.get('profile') if isinstance(spec, dict) else None
+    if (not isinstance(profile, dict) or profile.get('sudo', False) is not False
+            or profile.get('nodeGroup') != grant['nodeGroup']
             or profile.get('gpu') != {'mode': grant['mode'], 'count': 1}):
         return False
-    if not any(i['kind'] == 'container' and i['status'] == 'ready' and i['imageId'] == profile['imageId']
-               and i['projectId'] == resource['projectId'] and i['digest'] == grant['imageDigest']
-               and i['source'].get('harbor', {}).get('reference') == grant['imageDigest'] for i in images):
+    image_id = profile.get('imageId')
+    if not image_id or not any(
+            isinstance(i, dict) and i.get('kind') == 'container' and i.get('status') == 'ready'
+            and i.get('imageId') == image_id and i.get('projectId') == project
+            and i.get('digest') == digest
+            and isinstance(i.get('source'), dict) and isinstance(i['source'].get('harbor'), dict)
+            and i['source']['harbor'].get('reference') == digest for i in images or ()):
         return False
     try:
-        return json.loads(execution['stdout']['text']) == grant['check']
+        return json.loads(stdout['text']) == grant['check']
     except ValueError:
         return False
 

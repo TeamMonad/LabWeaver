@@ -540,7 +540,6 @@ async fn project_operation(
     h: HeaderMap,
     Json(event): Json<UserOperationEvent>,
 ) -> Result<StatusCode, Error> {
-    use sqlx::Row;
     let service = s
         .services
         .authenticate_with_permission(&h, "invoke")
@@ -555,37 +554,7 @@ async fn project_operation(
     if s.operation_sources.get(&service.client_id) != Some(&event.source_service) {
         return Err(Error::forbidden());
     }
-    let mut tx = s.store.pool.begin().await?;
-    let status = serde_json::to_value(event.status)?;
-    let status = status
-        .as_str()
-        .ok_or_else(|| Error::invalid("Invalid operation status"))?;
-    sqlx::query("INSERT INTO platform.user_operations(source_service,source_operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING").bind(&event.source_service).bind(event.source_operation_id.as_uuid()).bind(event.project_id.map(contracts::ProjectId::as_uuid)).bind(&event.actor).bind(&event.client_id).bind(event.object_id).bind(&event.action).bind(status).bind(event.created_at.get()).bind(&event.actor_issuer).execute(&mut *tx).await?;
-    let row=sqlx::query("SELECT to_jsonb(u) AS facts,created_at FROM platform.user_operations u WHERE source_service=$1 AND source_operation_id=$2 FOR UPDATE").bind(&event.source_service).bind(event.source_operation_id.as_uuid()).fetch_optional(&mut *tx).await?.ok_or_else(||Error::conflict("Operation ID belongs to another source"))?;
-    let existing: serde_json::Value = row.try_get("facts")?;
-    for (key, value) in [
-        ("actor", serde_json::json!(event.actor)),
-        ("actor_issuer", serde_json::json!(event.actor_issuer)),
-        ("client_id", serde_json::json!(event.client_id)),
-        ("project_id", serde_json::json!(event.project_id)),
-        ("object_id", serde_json::json!(event.object_id)),
-        ("action", serde_json::json!(event.action)),
-    ] {
-        if existing[key] != value {
-            return Err(Error::conflict("Source operation identity cannot change"));
-        }
-    }
-    if row.try_get::<time::OffsetDateTime, _>("created_at")? != event.created_at.get() {
-        return Err(Error::conflict("Source operation timestamp cannot change"));
-    }
-    let observed = existing["status"]
-        .as_str()
-        .ok_or_else(|| Error::conflict("Invalid stored source status"))?;
-    if observed != status && (!matches!(observed, "accepted" | "running") || status == "accepted") {
-        return Err(Error::conflict("Source operation status cannot regress"));
-    }
-    sqlx::query("UPDATE platform.user_operations SET status=$3 WHERE source_service=$1 AND source_operation_id=$2").bind(&event.source_service).bind(event.source_operation_id.as_uuid()).bind(status).execute(&mut *tx).await?;
-    tx.commit().await?;
+    s.store.project_user_operation(&event).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn list_user_operations(

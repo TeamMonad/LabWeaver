@@ -1334,58 +1334,96 @@ impl Worker {
     }
     async fn project_events(&self) -> Result<(), Error> {
         let rows=sqlx::query("SELECT * FROM workspace.operations WHERE sync_pending ORDER BY created_at,operation_id LIMIT 20").fetch_all(&self.state.store.pool).await?;
+        let mut first_error = None;
         for row in rows {
             let operation: Uuid = row.try_get("operation_id")?;
-            let project: Option<Uuid> = row.try_get("project_id")?;
-            let event = UserOperationEvent {
-                source_service: "workspace".into(),
-                source_operation_id: serde_json::from_value(json!(operation))?,
-                project_id: project
-                    .map(|project| serde_json::from_value(json!(project)))
-                    .transpose()?,
-                actor: row.try_get("actor")?,
-                actor_issuer: row.try_get("actor_issuer")?,
-                client_id: row.try_get("client_id")?,
-                object_id: row.try_get("object_id")?,
-                action: row.try_get("action")?,
-                status: serde_json::from_value(json!(row.try_get::<String, _>("status")?))?,
-                created_at: contracts::UtcTimestamp::from_utc(row.try_get("created_at")?)
-                    .map_err(|_| Error::invalid("Invalid stored timestamp"))?,
-            };
-            let url = self
-                .state
-                .supervisor
-                .base
-                .join("/internal/v1/user-operations")
-                .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
-            let mut headers = http::HeaderMap::new();
-            self.state
-                .supervisor
-                .tokens
-                .bearer_auth_for(
-                    &mut headers,
-                    "labweaver-supervisor",
-                    &std::collections::BTreeSet::from(["invoke".into()]),
-                )
-                .await
-                .map_err(|_| Error::unavailable("Supervisor projection authentication failed"))?;
-            let response = self
-                .state
-                .supervisor
-                .http
-                .post(url)
-                .headers(headers)
-                .json(&event)
-                .send()
-                .await
-                .map_err(|_| Error::unavailable("Supervisor operation projection failed"))?;
-            if !response.status().is_success() {
-                return Err(Error::unavailable(
-                    "Supervisor rejected operation projection",
-                ));
+            let status: String = row.try_get("status")?;
+            match self.project_event(&row, operation, &status).await {
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        event = "workspace.operation_projection.failed",
+                        operation_id = %operation,
+                        status = %status,
+                        diagnostic_code = %error.code,
+                        http_status = error.status.as_u16(),
+                        sync_pending = true,
+                    );
+                    first_error.get_or_insert(error);
+                }
             }
-            sqlx::query("UPDATE workspace.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(operation).bind(row.try_get::<String,_>("status")?).execute(&self.state.store.pool).await?;
         }
+        first_error.map_or(Ok(()), Err)
+    }
+    async fn project_event(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        operation: Uuid,
+        status: &str,
+    ) -> Result<(), Error> {
+        let project: Option<Uuid> = row.try_get("project_id")?;
+        let event = UserOperationEvent {
+            source_service: "workspace".into(),
+            source_operation_id: serde_json::from_value(json!(operation))?,
+            project_id: project
+                .map(|project| serde_json::from_value(json!(project)))
+                .transpose()?,
+            actor: row.try_get("actor")?,
+            actor_issuer: row.try_get("actor_issuer")?,
+            client_id: row.try_get("client_id")?,
+            object_id: row.try_get("object_id")?,
+            action: row.try_get("action")?,
+            status: serde_json::from_value(json!(status))?,
+            created_at: contracts::UtcTimestamp::from_utc(row.try_get("created_at")?)
+                .map_err(|_| Error::invalid("Invalid stored timestamp"))?,
+        };
+        let url = self
+            .state
+            .supervisor
+            .base
+            .join("/internal/v1/user-operations")
+            .map_err(|_| Error::invalid("Invalid Supervisor URL"))?;
+        let mut headers = http::HeaderMap::new();
+        self.state
+            .supervisor
+            .tokens
+            .bearer_auth_for(
+                &mut headers,
+                "labweaver-supervisor",
+                &std::collections::BTreeSet::from(["invoke".into()]),
+            )
+            .await
+            .map_err(|_| Error::unavailable("Supervisor projection authentication failed"))?;
+        let response = self
+            .state
+            .supervisor
+            .http
+            .post(url)
+            .headers(headers)
+            .json(&event)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable("Supervisor operation projection failed"))?;
+        let http_status = response.status();
+        if !http_status.is_success() {
+            let problem: Value = response.json().await.unwrap_or(Value::Null);
+            let code = problem["diagnosticCode"]
+                .as_str()
+                .filter(|code| contracts::diagnostic::PLATFORM_DIAGNOSTICS.contains(code))
+                .unwrap_or("cluster_unavailable");
+            return Err(Error::new(
+                http_status,
+                code,
+                problem["detail"]
+                    .as_str()
+                    .unwrap_or("Supervisor rejected operation projection"),
+            ));
+        }
+        sqlx::query("UPDATE workspace.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2")
+            .bind(operation)
+            .bind(status)
+            .execute(&self.state.store.pool)
+            .await?;
         Ok(())
     }
 }

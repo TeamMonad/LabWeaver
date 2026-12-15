@@ -326,7 +326,9 @@ watch(canWrite, (writable) => { if (writable) void loadKeys() }, { immediate: tr
 .form-card { display: grid; gap: var(--space-3); padding: var(--space-5); }
 .vm-form { display: grid; gap: var(--space-3); max-width: 880px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
-.field { display: grid; gap: var(--space-1); border: none; }
+/* A selected disk label, a long hint or a code token must wrap or ellipsize
+   inside the field, never widen the form column. */
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); border: none; min-inline-size: 0; overflow-wrap: anywhere; }
 .ssh-settings { min-inline-size: 0; overflow-wrap: anywhere; }
 .ssh-settings summary { cursor: pointer; font: var(--md-sys-body-medium); padding-block: var(--space-1); }
 .ssh-settings .checkbox { padding-block: var(--space-2); font: var(--md-sys-body-small); }
@@ -337,4 +339,7 @@ watch(canWrite, (writable) => { if (writable) void loadKeys() }, { immediate: tr
   gap: var(--space-2);
 }
 .list-header { justify-content: space-between; margin-bottom: var(--space-3); }
+/* On a phone the label wraps inside its row instead of dropping under the box. */
+.checkbox { flex-wrap: nowrap; }
+.checkbox > span { min-inline-size: 0; }
 </style>
