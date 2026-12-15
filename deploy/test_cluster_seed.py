@@ -55,6 +55,20 @@ class VmSelectionTests(unittest.TestCase):
             self.assertEqual(vm['spec']['systemDiskGiB'], 20)
             self.assertNotIn('gpu', vm['spec'])
 
+    def test_separate_driver_disk_only_changes_the_verified_v100_guest(self):
+        driver_id = UUID('e04a7b2d-28a5-4358-81ba-ee9fc57baff7')
+        image = {**self.disk, 'imageId': str(driver_id), 'sizeBytes': 24 << 30}
+        driver = seed.vm_disk([self.disk, image], driver_id, {}, option='--v100-image')
+        with redirect_stderr(StringIO()):
+            templates = seed.builtin_templates(self.ubuntu, None, None, None, self.disk, [self.group],
+                                               v100_disk=driver, verified_v100_group='lab')
+            specs = [r['spec'] for t in templates for r in t['resources'] if r['kind'] == 'vm']
+        gpu, = [s for s in specs if 'gpu' in s]
+        self.assertEqual((gpu['imageId'], gpu['systemDiskGiB']), (str(driver_id), 24))
+        self.assertEqual([s['imageId'] for s in specs if 'gpu' not in s], [str(self.image_id)] * 3)
+        with self.assertRaisesRegex(seed.SeedError, '--v100-image'):
+            seed.vm_disk([{**image, 'projectId': 'private'}], driver_id, {}, option='--v100-image')
+
     def test_restricted_disk_stays_exclusive_to_the_routing_flow(self):
         restricted = {**self.disk, 'vmCapabilities': {'defaultUser': 'lw-student', 'guestAgent': False}}
         grant = {'imageSha256': self.sha, 'templateVersionId': '019640db-5387-7f24-83d4-c0c984192637',
