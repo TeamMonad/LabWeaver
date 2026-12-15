@@ -400,7 +400,7 @@ mod guest_access {
         assert_eq!(credential["source"]["secret"]["secretName"], crate::keys::SECRET_NAME);
         assert_eq!(credential["propagationMethod"], json!({"qemuGuestAgent":{"users":["debian"]}}));
         let cloud = seed(&vm, "userdata");
-        assert_eq!(cloud["user"], "debian");
+        assert_eq!(cloud["user"], json!({"name":"debian"}));
         assert_eq!(cloud["ssh_pwauth"], false);
         assert!(cloud.get("ssh_authorized_keys").is_none());
         vm.spec.initialization.ssh_authorized_keys.push(key(2));
@@ -450,7 +450,7 @@ mod guest_access {
             let spec = &machine.data["spec"]["template"]["spec"];
             assert_eq!(spec.get("accessCredentials").is_some(), guest_agent);
             let cloud = seed(&vm, "userdata");
-            assert_eq!(cloud["user"], "cloud-user");
+            assert_eq!(cloud["user"], json!({"name":"cloud-user"}));
             assert_eq!(cloud["ssh_pwauth"], false);
             assert!(cloud.get("ssh_authorized_keys").is_none());
         }
