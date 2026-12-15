@@ -22,17 +22,21 @@
       />
       <section v-else-if="navigation.items.value.length > 0" class="home-entries" aria-labelledby="home-heading">
         <h1 id="home-heading">可用功能</h1>
-        <ul class="entry-list">
-          <li v-for="item in navigation.items.value" :key="item.id">
-            <RouterLink class="entry md-card" :to="navigationTarget(item, projects.selectedProjectId)">
-              <SvgIcon :name="item.icon" size="md" aria-hidden="true" />
-              <span class="entry-text">
-                <strong>{{ item.label }}</strong>
-                <span>{{ item.scenarioLabel }} · {{ item.description }}</span>
-              </span>
-            </RouterLink>
-          </li>
-        </ul>
+        <div v-for="section in sections" :key="section.id" class="entry-group">
+          <h2 :id="section.id">{{ section.title }}</h2>
+          <ul class="entry-list">
+            <li v-for="entry in section.entries" :key="entry.item.id">
+              <RouterLink class="entry md-card" :to="navigationTarget(entry.item, projectId)">
+                <SvgIcon :name="entry.item.icon" size="md" aria-hidden="true" />
+                <span class="entry-text">
+                  <strong>{{ entry.label }}</strong>
+                  <span>{{ entry.item.scenarioLabel }} · {{ entry.item.description }}</span>
+                  <span v-if="entry.hint">{{ entry.hint }}</span>
+                </span>
+              </RouterLink>
+            </li>
+          </ul>
+        </div>
       </section>
       <section
         v-else-if="navigation.runtimeConfig.value.kind === 'ready'"
@@ -48,6 +52,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import SvgIcon from '@/components/common/SvgIcon.vue'
@@ -55,11 +60,63 @@ import { useAuth } from '@/composables/useAuth'
 import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
 import { OIDC_ENABLED } from '@/config'
-import { navigationTarget } from '@/utils/navigation'
+import {
+  navigationTarget,
+  type AuthorizedNavigationItem,
+  type NavigationItemId,
+} from '@/utils/navigation'
 const auth = useAuth()
 const navigation = useNavigation()
 const projects = useProjects()
 const oidcEnabled = OIDC_ENABLED
+
+interface HomeEntry {
+  item: AuthorizedNavigationItem
+  label: string
+  hint: string | null
+}
+interface QuickEntry {
+  id: NavigationItemId
+  label?: string
+  hint?: string
+}
+// The first screen is task-first: what a student or researcher came to do, in
+// the order they usually do it. Only entries this deployment already authorized
+// are shown; every other authorized entry stays in the second group.
+const QUICK_ENTRIES: readonly QuickEntry[] = [
+  { id: 'experiment-courses', label: '我的课程', hint: '用邀请链接和邀请码加入，或查看任教课程' },
+  { id: 'experiment-experiments', label: '实验与作业' },
+  { id: 'workspace-list' },
+  { id: 'sandbox-sessions' },
+]
+// Without any project there is nothing to start an environment in, so the
+// quick group points at creating or joining one. Courses stay open.
+const NO_PROJECT_ENTRIES: readonly QuickEntry[] = [
+  QUICK_ENTRIES[0],
+  QUICK_ENTRIES[1],
+  { id: 'account-projects', hint: '先创建或加入项目，再启动环境' },
+]
+// Only a project confirmed by a settled list is linked; a loading or failed
+// list must not splice a cached id into project-scoped links.
+const projectId = computed(() => projects.selectedProject?.id ?? null)
+const quickEntries = computed<HomeEntry[]>(() => {
+  const authorized = new Map(navigation.items.value.map((item) => [item.id, item]))
+  const wanted = projects.settledProjects.kind === 'empty' ? NO_PROJECT_ENTRIES : QUICK_ENTRIES
+  return wanted.flatMap((entry) => {
+    const item = authorized.get(entry.id)
+    return item ? [{ item, label: entry.label ?? item.label, hint: entry.hint ?? null }] : []
+  })
+})
+const otherEntries = computed<HomeEntry[]>(() => {
+  const quick = new Set(quickEntries.value.map((entry) => entry.item.id))
+  return navigation.items.value
+    .filter((item) => !quick.has(item.id))
+    .map((item) => ({ item, label: item.label, hint: null }))
+})
+const sections = computed(() => [
+  { id: 'home-quick-heading', title: '快速开始', entries: quickEntries.value },
+  { id: 'home-other-heading', title: '其他功能', entries: otherEntries.value },
+].filter((section) => section.entries.length > 0))
 </script>
 <style scoped>
 .home-view {
@@ -70,6 +127,8 @@ const oidcEnabled = OIDC_ENABLED
   margin: 0 auto;
 }
 .home-entries h1 { margin-bottom: var(--space-4); color: var(--md-sys-color-on-surface); font: var(--md-sys-headline-small); }
+.entry-group + .entry-group { margin-top: var(--space-5); }
+.entry-group h2 { margin-bottom: var(--space-3); color: var(--md-sys-color-on-surface); font: var(--md-sys-title-medium); }
 .entry-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
