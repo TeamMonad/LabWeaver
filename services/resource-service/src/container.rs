@@ -946,7 +946,10 @@ mod access_tests {
             network_annotations: BTreeMap::new(),
             in_course_window: false,
         };
-        crate::attached_network::add_access_network(&mut plan.network_annotations, plan.stage, project);
+        crate::attached_network::add_access_network(
+            &mut plan.network_annotations, plan.stage, project, "172.16.192.0/27",
+            crate::attached_network::first_usable("172.16.192.32/27")?,
+        );
         let networks = "k8s.v1.cni.cncf.io/networks";
         for service in [OwnerService::Sandbox, OwnerService::Project, OwnerService::Workspace, OwnerService::Experiment] {
             plan.owner.owner_service = service;
@@ -956,6 +959,8 @@ mod access_tests {
             let mut object = render_container(&plan)?;
             let template = &mut object.data["spec"]["template"];
             assert_eq!(template["metadata"]["annotations"].get(networks).is_some(), machine);
+            assert_eq!(template["metadata"]["annotations"].as_object().unwrap().keys()
+                .any(|key| key.ends_with(".ovn.kubernetes.io/routes")), machine);
             assert_eq!(template["metadata"]["annotations"]["labweaver.io/env-revision"], "3");
             let pod = &template["spec"];
             assert_eq!(pod["containers"][0]["command"], json!([RUNTIME_BINARY, "serve"]));

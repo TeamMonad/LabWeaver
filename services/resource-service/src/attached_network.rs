@@ -973,26 +973,32 @@ pub fn compile_access(
     )?;
     Ok(vec![subnet_object, nad])
 }
-pub async fn ensure_access(
+/// Only endpoints with an allocated address get a route back to the stage routers.
+pub(crate) async fn ensure_access(
     worker: &crate::worker::Worker,
     project_id: Uuid,
-) -> Result<(), crate::Error> {
+    resource_id: Uuid,
+) -> Result<Option<(String, IpAddr)>, crate::Error> {
     let Some(access) = &worker.platform.access else {
-        return Ok(());
+        return Ok(None);
     };
-    let cidr: Option<String> =
-        sqlx::query_scalar("SELECT cidr::text FROM resource.access_subnets WHERE project_id=$1")
-            .bind(project_id)
-            .fetch_optional(&worker.store.pool)
-            .await?;
-    let Some(cidr) = cidr else {
-        return Ok(());
+    let Some(cidr) = sqlx::query_scalar::<_, String>(
+        "SELECT s.cidr::text FROM resource.access_addresses a \
+         JOIN resource.access_subnets s USING (project_id) \
+         WHERE a.resource_id=$1 AND a.project_id=$2",
+    )
+    .bind(resource_id)
+    .bind(project_id)
+    .fetch_optional(&worker.store.pool)
+    .await?
+    else {
+        return Ok(None);
     };
     for object in compile_access(worker.stage, project_id, &access.network, &cidr)? {
         apply_step(worker.kube.clone(), object, None).await?;
     }
     bind_access_vpc(worker.kube.clone(), worker.stage, project_id).await?;
-    Ok(())
+    Ok(Some((access_route_subnet(&access.network)?, first_usable(&cidr)?)))
 }
 /// Kube-OVN allocates a private subnet's addresses only for pods whose namespace
 /// the VPC lists, so bind the project namespace to the shared access VPC.
@@ -1065,13 +1071,20 @@ async fn bind_access_vpc(
 /// address stays dynamic: this kube-ovn daemon panics when a static address is
 /// pinned through the attachment, and the observed address is projected back
 /// into `resource.access_addresses` by the reconciler.
-pub fn add_access_network(
+pub(crate) fn add_access_network(
     annotations: &mut BTreeMap<String, String>,
     stage: Stage,
     project_id: Uuid,
+    route_subnet: &str,
+    gateway: IpAddr,
 ) {
     let namespace = namespace_name(stage, project_id);
     let subnet = access_subnet_name(stage, project_id);
+    // CNI configures a container's interface directly, without the VM's DHCP lease.
+    annotations.insert(
+        format!("{subnet}.{namespace}.ovn.kubernetes.io/routes"),
+        json!([{"dst":route_subnet,"gw":gateway}]).to_string(),
+    );
     let entry = json!({"name":subnet,"namespace":namespace});
     let mut networks = annotations
         .get("k8s.v1.cni.cncf.io/networks")
