@@ -591,4 +591,41 @@ mod guest_access {
         assert_eq!(conditions(&vm, None), json!([]));
         Ok(())
     }
+
+    #[test]
+    fn nfs_system_disk_uses_native_io_without_touching_other_disks() -> Result<(), Error> {
+        for storage_class in ["network", "lw-nfs-data"] {
+            let mut vm = plan(None, initialization(BTreeSet::new(), &[], false)?);
+            vm.bindings.storage_class = storage_class.into();
+            let data_id = Uuid::from_u128(6);
+            vm.spec.data_volumes = vec![DataDisk {
+                resource_id: data_id,
+                name: "data".into(),
+                read_only: false,
+            }];
+            vm.bindings.claims.insert(data_id, "data-claim".into());
+            let machine = vm.render_vm()?;
+            let disks = machine.data["spec"]["template"]["spec"]["domain"]["devices"]["disks"]
+                .as_array()
+                .unwrap();
+            assert_eq!(disks[0]["name"], "system");
+            assert_eq!(disks[0]["bootOrder"], 1);
+            if storage_class == "lw-nfs-data" {
+                assert_eq!(disks[0]["disk"]["io"], "native");
+            } else {
+                assert!(disks[0]["disk"].get("io").is_none());
+            }
+            assert_eq!(disks[1]["name"], "cloudinit");
+            assert_eq!(disks[2]["name"], "data");
+            for disk in disks {
+                assert!(disk["disk"].get("cache").is_none());
+                if disk["name"] != "system" || storage_class != "lw-nfs-data" {
+                    assert!(disk["disk"].get("io").is_none());
+                }
+            }
+            assert!(disks[1].get("bootOrder").is_none());
+            assert!(disks[2].get("bootOrder").is_none());
+        }
+        Ok(())
+    }
 }

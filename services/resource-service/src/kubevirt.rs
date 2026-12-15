@@ -336,8 +336,13 @@ impl VmPlan {
         self.validate()?;
         let context = &self.context;
         let name = context.name();
+        let mut system_disk = json!({"bus":self.spec.disk_bus});
+        if self.bindings.storage_class == "lw-nfs-data" {
+            // Default QEMU threaded I/O exhausts the pod PID limit on NFS load.
+            system_disk["io"] = json!("native");
+        }
         let mut disks = vec![
-            json!({"name":"system","disk":{"bus":self.spec.disk_bus},"bootOrder":1}),
+            json!({"name":"system","disk":system_disk,"bootOrder":1}),
             json!({"name":"cloudinit","disk":{"bus":self.spec.disk_bus}}),
         ];
         let mut volumes =
