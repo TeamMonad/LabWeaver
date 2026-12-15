@@ -134,10 +134,11 @@ kind: Deployment
 metadata: {name: keycloak}
 spec:
   replicas: 1
-  {{- if $guard }}
+  # Both recognized layouts must keep the old ready Pod until the replacement
+  # is available; restoring or reinstalling the legacy listener must not fall
+  # back to the API server's 25% maxUnavailable default.
   strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
   minReadySeconds: 10
-  {{- end }}
   selector: {matchLabels: {app: keycloak}}
   template:
     metadata: {labels: {app: keycloak}}

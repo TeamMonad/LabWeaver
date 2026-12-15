@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -33,19 +34,43 @@ class EntryTests(unittest.TestCase):
     def test_one_stage_at_a_time_preserves_legacy_keycloak_and_fallback(self):
         previous = self.cm['data']['haproxy.cfg']
         self.assertIn('198.51.100.144:443 send-proxy-v2\n', previous)
+        canonical = lambda stages: entry.template(self.site, self.vips, self.source, stages)
         current, probes, dev = self.transition('dev', None, 'entry-prepare')
         self.assertEqual((current, probes), ([], ['dev']))
         self.assertEqual(self.transition('dev', ['dev'])[2], dev)
-        self.assertEqual(dev, previous.replace('server gateway 198.51.100.140:443',
-                         'server gateway 198.51.100.141:443 send-proxy-v2 source ' + self.source, 1))
+        self.assertEqual(dev, canonical(('dev',)))
+        self.assertIn('server gateway 198.51.100.144:443 send-proxy-v2 source ' + self.source + '\n', dev)
+        self.assertIn('server gateway 198.51.100.141:443 send-proxy-v2 source ' + self.source + '\n', dev)
         self.cm['data']['haproxy.cfg'] = dev
         current, probes, test = self.transition('test', ['dev', 'test'], 'entry-check')
         self.assertEqual((current, probes), (['dev'], ['dev', 'test']))
+        self.assertEqual(test, canonical(('dev', 'test')))
         self.assertNotIn('198.51.100.143:443', test)
         self.cm['data']['haproxy.cfg'] = test
         self.assertEqual(self.transition('test', ['dev'])[2], dev)
         self.cm['data']['haproxy.cfg'] = dev
-        self.assertEqual(self.transition('dev', [])[2], previous)
+        self.assertEqual(self.transition('dev', [])[2], canonical(()))
+
+    def test_preflight_source_only_lets_non_proxy_shared_gateway_choose_source(self):
+        gateway = self.site.gateway_vip
+        self.assertIsNone(entry.preflight_source(gateway, gateway, self.source, False))
+        self.assertEqual(entry.preflight_source(gateway, gateway, self.source, True), (self.source, 0))
+        for vip in self.vips.values():
+            self.assertEqual(entry.preflight_source(vip, gateway, self.source, False), (self.source, 0))
+
+    def test_legacy_proxy_sources_are_canonicalized_without_weakening_validation(self):
+        legacy_dev = entry.template(self.site, self.vips, self.source, ('dev',)).replace(
+            ' source ' + self.source, '')
+        self.cm['data']['haproxy.cfg'] = legacy_dev
+        self.assertEqual(self.transition('dev', ['dev'], 'entry-switch')[2],
+                         entry.template(self.site, self.vips, self.source, ('dev',)))
+        # A wrong explicit source is drift, not another compatible legacy line.
+        wrong = self.cm['data']['haproxy.cfg'].replace(
+            'server gateway 198.51.100.144:443 send-proxy-v2\n',
+            'server gateway 198.51.100.144:443 send-proxy-v2 source 203.0.113.99\n')
+        self.cm['data']['haproxy.cfg'] = wrong
+        with self.assertRaises(ValueError):
+            self.transition('dev', [], 'entry-prepare')
 
     def test_no_implicit_or_wrong_stage_cutover(self):
         for stage, selected in [('dev', None), ('test', ['dev']), ('prod', ['dev', 'test', 'prod']),
@@ -170,6 +195,8 @@ class IdentityRolloutTests(unittest.TestCase):
 
     def test_local_patch_roundtrip_preserves_tls_and_restores_exact_template(self):
         old = self.deployment('legacy')
+        self.assertEqual(self.layouts['legacy']['strategy'], self.layouts['relay']['strategy'])
+        self.assertEqual(self.layouts['legacy']['minReadySeconds'], 10)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'identity.json'
 
@@ -197,9 +224,58 @@ class IdentityRolloutTests(unittest.TestCase):
             reverse = workload.changes(guarded, self.layouts, 'legacy')
             restored = json.loads(patch(guarded, reverse).stdout)
             self.assertEqual(restored['spec']['template'], old['spec']['template'])
+            self.assertEqual(restored['spec']['strategy']['rollingUpdate'], {'maxUnavailable': 0, 'maxSurge': 1})
+            self.assertEqual(restored['spec']['minReadySeconds'], 10)
             self.assertNotIn(workload.PREVIOUS, restored['metadata']['annotations'])
             guarded['metadata']['resourceVersion'] = '24'
             self.assertNotEqual(patch(guarded, reverse).returncode, 0)
+
+    def test_pre_guard_legacy_is_compatible_but_upgrade_guards_strategy_first(self):
+        old = self.deployment('legacy')
+        old['spec']['strategy'] = copy.deepcopy(workload.DEFAULT_LEGACY_STRATEGY)
+        old['spec'].pop('minReadySeconds', None)
+        self.assertEqual(workload.mode(old, self.layouts), 'legacy')
+        self.assertFalse(workload.guarded(old['spec'], self.layouts))
+        unsafe = copy.deepcopy(old)
+        unsafe['spec']['strategy'] = {'type': 'RollingUpdate',
+                                      'rollingUpdate': {'maxUnavailable': 1, 'maxSurge': 1}}
+        with self.assertRaisesRegex(ValueError, 'old ready Pod'):
+            workload.mode(unsafe, self.layouts)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'identity.json'
+            state = copy.deepcopy(old)
+            calls = []
+
+            def kubectl(*args, data=None):
+                calls.append(json.loads(data))
+                path.write_text(json.dumps(state))
+                proc = subprocess.run(['kubectl', 'patch', '--local', '-f', str(path), '--type=json',
+                                       '--patch-file=/dev/stdin', '-o', 'json'], env=self.offline,
+                                      input=data, capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+                result = json.loads(proc.stdout)
+                if '--dry-run=server' not in args:
+                    state.update(result)
+                    state['metadata']['resourceVersion'] = str(int(state['metadata']['resourceVersion']) + 1)
+                    state['metadata']['generation'] += 1
+                    result = copy.deepcopy(state)
+                return json.dumps(result)
+
+            workload.transition(old, self.layouts, 'relay', kubectl, preview=True)
+            self.assertFalse(workload.guarded(state['spec'], self.layouts))
+            calls.clear()
+            result = workload.transition(old, self.layouts, 'relay', kubectl, preview=False)
+            self.assertEqual(len(calls), 2)
+            self.assertFalse(any(op['path'].startswith('/spec/template') for op in calls[0]),
+                             'rollout guard must be committed before the Pod template changes')
+            self.assertEqual(calls[0][-2], {'op': 'add', 'path': '/spec/strategy',
+                                            'value': self.layouts['relay']['strategy']})
+            self.assertEqual(calls[0][-1], {'op': 'add', 'path': '/spec/minReadySeconds', 'value': 10})
+            self.assertTrue(any(op['path'] == '/spec/template/spec/containers' for op in calls[1]))
+            self.assertEqual(result['spec']['strategy'], self.layouts['relay']['strategy'])
+            self.assertEqual(result['spec']['minReadySeconds'], 10)
+            self.assertEqual(result['metadata']['annotations'][workload.PREVIOUS],
+                             workload.digest(old['spec']['template']))
 
     def test_fresh_install_or_mixed_rollout_is_not_a_legacy_rollback_receipt(self):
         guarded = self.deployment('relay')
@@ -216,6 +292,71 @@ class IdentityRolloutTests(unittest.TestCase):
             obj['spec']['template']['spec']['containers'][index]['args'] = args
             with self.assertRaises(ValueError):
                 workload.mode(obj, self.layouts)
+
+    def test_readiness_wait_requires_target_pod_ready_for_min_ready_seconds(self):
+        written = self.deployment('relay')
+        ready_at = 995.0
+        timestamp = datetime.fromtimestamp(ready_at, timezone.utc).isoformat().replace('+00:00', 'Z')
+        pod = {
+            'metadata': {'name': 'keycloak-new', 'labels': {'app': 'keycloak'}},
+            'spec': {'containers': [{'name': 'keycloak'}, {'name': 'entry-peer'}]},
+            'status': {'phase': 'Running',
+                       'conditions': [{'type': 'Ready', 'status': 'True', 'lastTransitionTime': timestamp}],
+                       'containerStatuses': [{'name': 'keycloak', 'ready': True},
+                                             {'name': 'entry-peer', 'ready': True}]},
+        }
+        state = {'now': 1000.0, 'sleeps': []}
+
+        def monotonic():
+            return state['now']
+
+        def sleep(seconds):
+            state['sleeps'].append(seconds)
+            state['now'] += seconds
+
+        def get(kind, name, namespace=None):
+            self.assertEqual((kind, name, namespace), ('deployment', 'keycloak', 'lw-identity'))
+            return copy.deepcopy(written)
+
+        def kubectl(*args):
+            self.assertEqual(args, ('-n', 'lw-identity', 'get', 'pods', '-o', 'json'))
+            return json.dumps({'items': [pod]})
+
+        result = identity.wait_ready(get, kubectl, self.layouts, written, 'relay',
+                                     timeout=60, interval=1, monotonic=monotonic,
+                                     sleep=sleep, now=lambda: state['now'])
+        self.assertEqual(result['metadata']['uid'], written['metadata']['uid'])
+        self.assertEqual(state['sleeps'], [1, 1, 1, 1, 1])
+
+    def test_readiness_wait_rejects_stale_deployment_ready_with_unready_or_extra_pods(self):
+        written = self.deployment('relay')
+        old_time = datetime.fromtimestamp(1.0, timezone.utc).isoformat().replace('+00:00', 'Z')
+        old_pod = {
+            'metadata': {'name': 'keycloak-old', 'labels': {'app': 'keycloak'}},
+            'spec': {'containers': [{'name': 'keycloak'}, {'name': 'entry-peer'}]},
+            'status': {'phase': 'Running',
+                       'conditions': [{'type': 'Ready', 'status': 'True', 'lastTransitionTime': old_time}],
+                       'containerStatuses': [{'name': 'keycloak', 'ready': True},
+                                             {'name': 'entry-peer', 'ready': True}]},
+        }
+        new_pod = copy.deepcopy(old_pod)
+        new_pod['metadata']['name'] = 'keycloak-new'
+        new_pod['status']['conditions'][0]['status'] = 'False'
+        state = {'now': 1000.0}
+
+        def sleep(seconds):
+            state['now'] += seconds
+
+        def get(kind, name, namespace=None):
+            return copy.deepcopy(written)
+
+        def kubectl(*args):
+            return json.dumps({'items': [old_pod, new_pod]})
+
+        with self.assertRaisesRegex(ValueError, 'minReadySeconds'):
+            identity.wait_ready(get, kubectl, self.layouts, written, 'relay',
+                                timeout=2, interval=1, monotonic=lambda: state['now'],
+                                sleep=sleep, now=lambda: state['now'])
 
 
 if __name__ == '__main__':

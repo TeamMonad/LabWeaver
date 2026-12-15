@@ -28,6 +28,19 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def preflight_source(vip, gateway_vip, source, proxy):
+    """Return the socket source address for an entry preflight.
+
+    Only the plain TLS readiness preflight against the shared Gateway VIP may
+    let the kernel choose the source. Every dedicated entry VIP and every PROXY
+    handshake must explicitly originate from the HAProxy node address so Cilium
+    source policies and socket-LB agree on the peer.
+    """
+    if not proxy and vip == gateway_vip:
+        return None
+    return (source, 0)
+
+
 def revision(cm):
     meta = cm['metadata']
     return ':'.join((meta['uid'], meta['resourceVersion'], digest(cm['data']['haproxy.cfg'])))
@@ -80,10 +93,45 @@ def current(cm, site, vips, source, approved):
     return enabled, slots
 
 
+def _replace_server_line(raw, canonical):
+    indent = raw[:len(raw) - len(raw.lstrip())]
+    ending = raw[len(raw.rstrip('\r\n')):]
+    return indent + canonical + ending
+
+
+def _bind_legacy_proxy_sources(previous, vips, source, enabled):
+    """Canonicalize recognized legacy PROXY backends with the node source."""
+    lines = previous.splitlines(keepends=True)
+    backend = None
+    for index, raw in enumerate(lines):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        if stripped.startswith('backend '):
+            backend = stripped.removeprefix('backend ')
+            continue
+        if backend == 'keycloak':
+            legacy = 'server gateway ' + vips['keycloak'] + ':443 send-proxy-v2'
+            if stripped == legacy:
+                lines[index] = _replace_server_line(raw, legacy + ' source ' + source)
+            backend = None
+        elif backend and backend.startswith('portal_'):
+            key = backend.removeprefix('portal_')
+            if key in enabled:
+                legacy = 'server gateway ' + vips[key] + ':443 send-proxy-v2'
+                if stripped == legacy:
+                    lines[index] = _replace_server_line(raw, legacy + ' source ' + source)
+            backend = None
+        else:
+            backend = None
+    return lines
+
+
 def plan(cm, site, vips, source, stage, action, requested, approved):
-    """Preserve every byte except the selected portal's server directive."""
+    """Preserve every byte except legacy PROXY source binds and the selected portal."""
     enabled, slots = current(cm, site, vips, source, approved)
     previous = cm['data']['haproxy.cfg']
+    lines = _bind_legacy_proxy_sources(previous, vips, source, enabled)
     if requested is not None and (not isinstance(requested, list) or requested != list(STAGES[:len(requested)])):
         raise ValueError('publicEntryProxyStages must be an ordered prefix of [dev, test, prod]')
     if action == 'entry-prepare':
@@ -97,11 +145,10 @@ def plan(cm, site, vips, source, stage, action, requested, approved):
     if requested == enabled:
         if action == 'entry-check' and stage not in enabled:
             raise ValueError('declare the target stage before checking its PROXY listener')
-        return enabled, enabled, previous
+        return enabled, enabled, ''.join(lines)
     if requested != enabled + [stage] and enabled != requested + [stage]:
         raise ValueError('advance or roll back only the named portal, one stage at a time')
     number, plain, proxied = slots[stage]
-    lines = previous.splitlines(keepends=True)
     lines[number] = '  ' + (proxied if stage in requested else plain) + '\n'
     return enabled, requested, ''.join(lines)
 

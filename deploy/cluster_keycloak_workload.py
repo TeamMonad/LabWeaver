@@ -31,7 +31,48 @@ def layouts(site, lock, run):
         deployment, = (o for o in yaml.safe_load_all(rendered) if o and o['kind'] == 'Deployment'
                        and o['metadata']['name'] == NAME)
         result[mode] = deployment['spec']
+    strategy, min_ready = rollout_guard(result)
+    if any(result[layout].get('strategy') != strategy
+           or result[layout].get('minReadySeconds') != min_ready for layout in result):
+        raise ValueError('both identity layouts must keep the old ready Pod until the new Pod is available')
     return result
+
+
+DEFAULT_LEGACY_STRATEGY = {
+    'type': 'RollingUpdate',
+    'rollingUpdate': {'maxSurge': '25%', 'maxUnavailable': '25%'},
+}
+
+
+def rollout_guard(plans):
+    strategy = plans['relay'].get('strategy')
+    min_ready = plans['relay'].get('minReadySeconds')
+    if not strategy or min_ready is None:
+        raise ValueError('identity rollout guard is missing from the pinned chart')
+    return strategy, min_ready
+
+
+def guard_operations(plans):
+    strategy, min_ready = rollout_guard(plans)
+    return [
+        {'op': 'add', 'path': '/spec/strategy', 'value': strategy},
+        {'op': 'add', 'path': '/spec/minReadySeconds', 'value': min_ready},
+    ]
+
+
+def guarded(spec, plans):
+    strategy, min_ready = rollout_guard(plans)
+    return spec.get('strategy') == strategy and spec.get('minReadySeconds') == min_ready
+
+
+def pre_guard_legacy(spec):
+    """Recognize the old chart's server-defaulted legacy spec for compatibility.
+
+    Existing legacy Deployments must remain upgradable, but any later update
+    must install and retain maxUnavailable=0 and minReadySeconds=10.
+    """
+    return (spec.get('minReadySeconds') in (None, 0)
+            and spec.get('strategy') in (None, DEFAULT_LEGACY_STRATEGY))
 
 
 def normalized(template):
@@ -70,8 +111,9 @@ def mode(deployment, plans):
     actual = normalized(spec['template'])
     for layout, expected in plans.items():
         if actual == normalized(expected['template']):
-            if layout == 'relay' and (spec.get('strategy') != expected['strategy']
-                                      or spec.get('minReadySeconds') != expected['minReadySeconds']):
+            if layout == 'relay' and not guarded(spec, plans):
+                raise ValueError('identity must keep its old ready Pod until the new Pod is available')
+            if layout == 'legacy' and not (guarded(spec, plans) or pre_guard_legacy(spec)):
                 raise ValueError('identity must keep its old ready Pod until the new Pod is available')
             return layout
     raise ValueError('identity Pod differs from both pinned chart layouts')
@@ -93,7 +135,7 @@ def revision(deployment, plans):
     return ':'.join((meta['uid'], meta['resourceVersion'], digest([deployment['spec'], plans])))
 
 
-def changes(deployment, plans, target):
+def _layout_operations(deployment, plans, target):
     current = mode(deployment, plans)
     if (current, target) not in (('legacy', 'relay'), ('relay', 'legacy')):
         raise ValueError('identity transition must change exactly one recognized layout')
@@ -110,21 +152,45 @@ def changes(deployment, plans, target):
     # Keep rollout safeguards even on an explicitly approved return to the
     # old listener. Never change the database, realm, TLS Secret or Service.
     pod = plans[target]['template']['spec']
-    return cluster_entry.patch(deployment, [marker,
-        {'op': 'add', 'path': '/spec/strategy', 'value': plans['relay']['strategy']},
-        {'op': 'add', 'path': '/spec/minReadySeconds', 'value': plans['relay']['minReadySeconds']},
-        {'op': 'replace', 'path': '/spec/template/spec/containers', 'value': pod['containers']},
-        {'op': 'replace', 'path': '/spec/template/spec/volumes', 'value': pod['volumes']}])
+    return [marker, *guard_operations(plans),
+            {'op': 'replace', 'path': '/spec/template/spec/containers', 'value': pod['containers']},
+            {'op': 'replace', 'path': '/spec/template/spec/volumes', 'value': pod['volumes']}]
+
+
+def changes(deployment, plans, target):
+    return cluster_entry.patch(deployment, _layout_operations(deployment, plans, target))
+
+
+def _patch(document, operations, kubectl, *, preview):
+    patch = json.dumps(cluster_entry.patch(document, operations)).encode()
+    return json.loads(kubectl('-n', NS, 'patch', 'deployment', NAME, '--type=json', '--field-manager=lw-v3-bootstrap',
+                              '--patch-file=/dev/stdin', '-o', 'json', *(['--dry-run=server'] if preview else []),
+                              data=patch))
 
 
 def transition(deployment, plans, target, kubectl, *, preview):
-    patch = json.dumps(changes(deployment, plans, target)).encode()
+    full = changes(deployment, plans, target)
     previous = deployment['metadata']['annotations'].get(PREVIOUS)
-    result = json.loads(kubectl('-n', NS, 'patch', 'deployment', NAME, '--type=json', '--field-manager=lw-v3-bootstrap',
-                                '--patch-file=/dev/stdin', '-o', 'json', *(['--dry-run=server'] if preview else []), data=patch))
+    if preview:
+        result = json.loads(kubectl('-n', NS, 'patch', 'deployment', NAME, '--type=json',
+                                    '--field-manager=lw-v3-bootstrap', '--patch-file=/dev/stdin', '-o', 'json',
+                                    '--dry-run=server', data=json.dumps(full).encode()))
+    else:
+        current = deployment
+        if not guarded(current['spec'], plans):
+            # Install the rollout guard in its own CAS update first so the
+            # controller cannot start the Pod-template rollout with the old
+            # server-defaulted 25% maxUnavailable strategy.
+            current = _patch(current, guard_operations(plans), kubectl, preview=False)
+            if (current['metadata']['uid'] != deployment['metadata']['uid']
+                    or current['spec'].get('replicas') != deployment['spec'].get('replicas')
+                    or current['spec'].get('selector') != deployment['spec'].get('selector')
+                    or current['spec'].get('template') != deployment['spec'].get('template')
+                    or not guarded(current['spec'], plans)):
+                raise ValueError('identity rollout guard changed the approved Pod layout')
+        result = _patch(current, _layout_operations(deployment, plans, target), kubectl, preview=False)
     if (result['metadata']['uid'] != deployment['metadata']['uid'] or mode(result, plans) != target
-            or result['spec']['strategy'] != plans['relay']['strategy']
-            or result['spec']['minReadySeconds'] != plans['relay']['minReadySeconds']):
+            or not guarded(result['spec'], plans)):
         raise ValueError('identity patch did not preserve the approved deployment')
     if target == 'legacy' and digest(result['spec']['template']) != previous:
         raise ValueError('restored template would differ from the original; review drift')

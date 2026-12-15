@@ -32,6 +32,7 @@ yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.const
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
+import cluster_entry as entry
 import cluster_keycloak_entry as identity_entry
 import cluster_keycloak_workload as identity_workload
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
@@ -703,7 +704,9 @@ def entry_handshake(host, vip, source, proxy):
     # The preflight must take the same path as HAProxy. A non-node client
     # distinguishes a gateway trusting the TCP peer from one trusting the
     # unverified address in the preamble. No cookies or identity grants.
-    with socket.create_connection((vip, 443), timeout=5, source_address=(source, 0)) as stream:
+    with socket.create_connection(
+            (vip, 443), timeout=5,
+            source_address=entry.preflight_source(vip, SITE.gateway_vip, source, proxy)) as stream:
         if proxy:
             stream.sendall(b'\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c' + socket.inet_aton('192.0.2.1')
                            + socket.inet_aton(source) + b'\xc0\x00\x01\xbb')
@@ -715,7 +718,6 @@ def entry_handshake(host, vip, source, proxy):
                         raise ValueError('portal readiness preflight failed: ' + host)
 
 def public_entry():
-    import cluster_entry as entry
     keycloak_action = args.action in identity_entry.ACTIONS
     name = entry.ENTRY
     cm = get('configmap', name, name)
@@ -755,7 +757,7 @@ def public_entry():
         # Validate the entire SNI table before touching even an inactive VIP.
         vips = entry_vips((STAGE,) if args.action == 'entry-prepare' else ())
         current, selected, text = entry.plan(cm, SITE, vips, source, STAGE, args.action, requested, args.entry_revision)
-        if args.action == 'entry-switch' and current == selected:
+        if args.action == 'entry-switch' and current == selected and text == previous:
             return
     pod = entry.active_pod(daemon, SITE, kubectl)
     if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
@@ -866,7 +868,6 @@ def public_entry():
 # Isolated dev/test stages and portal recovery remain independent.
 if ((STAGE == 'prod' and args.action in ('s3', 'stage', 'service-configs', 'verify'))
         or (args.action in ('prepare', 'ingress', 'identity') and get('deployment', 'keycloak', 'lw-identity'))):
-    import cluster_entry as entry
     vips = entry_vips(())
     cm = get('configmap', entry.ENTRY, entry.ENTRY)
     if not cm:
