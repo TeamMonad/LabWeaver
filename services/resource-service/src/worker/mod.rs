@@ -501,6 +501,60 @@ fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc
     )
     .ok_or_else(|| Error::invalid("Clock outside timestamp range"))
 }
+fn legacy_internal_idle_stop(
+    operation_id: Uuid,
+    action: &str,
+    actor: &str,
+    actor_issuer: &str,
+    client_id: &str,
+    request: &Value,
+) -> bool {
+    operation_id.get_version_num() == 4
+        && action == "stop"
+        && actor == "resource-worker"
+        && actor_issuer == "labweaver"
+        && client_id == "labweaver-resource"
+        && request.as_object().is_some_and(|fields| {
+            fields.len() == 1 && fields.get("idleStop") == Some(&Value::Bool(true))
+        })
+}
+fn legacy_idle_stop_public_id(
+    operation_id: Uuid,
+    created_at: time::OffsetDateTime,
+) -> Result<Uuid, Error> {
+    let millis = created_at.unix_timestamp_nanos() / 1_000_000;
+    let millis = u64::try_from(millis)
+        .ok()
+        .filter(|value| *value <= 0x0000_ffff_ffff_ffff)
+        .ok_or_else(|| Error::invalid("Legacy idleStop timestamp is outside UUIDv7 range"))?;
+    let old = operation_id.into_bytes();
+    let mut bytes = [0_u8; 16];
+    // UUIDv7 timestamp comes from the local creation time; its 74 random bits
+    // keep the original v4 random payload below the version/variant fields.
+    bytes[..6].copy_from_slice(&millis.to_be_bytes()[2..]);
+    bytes[6] = 0x70 | (old[6] & 0x0f);
+    bytes[7] = old[7];
+    bytes[8] = 0x80 | (old[8] & 0x3f);
+    bytes[9..].copy_from_slice(&old[9..]);
+    Ok(Uuid::from_bytes(bytes))
+}
+fn published_operation_id(row: &sqlx::postgres::PgRow) -> Result<Uuid, Error> {
+    let operation_id: Uuid = row.try_get("operation_id")?;
+    if operation_id.get_version_num() == 7 {
+        return Ok(operation_id);
+    }
+    let created_at: time::OffsetDateTime = row.try_get("created_at")?;
+    let action: String = row.try_get("action")?;
+    let actor: String = row.try_get("actor")?;
+    let actor_issuer: String = row.try_get("actor_issuer")?;
+    let client_id: String = row.try_get("client_id")?;
+    let request: Value = row.try_get("request")?;
+    if legacy_internal_idle_stop(operation_id, &action, &actor, &actor_issuer, &client_id, &request) {
+        legacy_idle_stop_public_id(operation_id, created_at)
+    } else {
+        Ok(operation_id)
+    }
+}
 async fn project_all<T, F, Fut>(items: Vec<T>, mut project: F) -> Result<(), Error>
 where
     F: FnMut(T) -> Fut,
@@ -594,7 +648,8 @@ impl Worker {
         id: Uuid,
         status: &str,
     ) -> Result<(), Error> {
-        let event = json!({"sourceService":"resource","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":crate::timestamp(row.try_get("created_at")?)?});
+        let public_id = published_operation_id(row)?;
+        let event = json!({"sourceService":"resource","sourceOperationId":public_id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":crate::timestamp(row.try_get("created_at")?)?});
         let target = self
             .supervisor_base
             .join("/internal/v1/user-operations")
@@ -634,7 +689,7 @@ impl Worker {
             ));
         }
         if status == "succeeded" && row.try_get::<Value, _>("request")?["idleStop"] == true {
-            self.notify_idle(id, row.try_get("object_id")?).await?;
+            self.notify_idle(public_id, row.try_get("object_id")?).await?;
         }
         sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2")
             .bind(id)
@@ -664,6 +719,164 @@ mod tests {
     use super::*;
     use sqlx::Row;
     use std::sync::{Arc, Mutex};
+    fn legacy_v4(seed: u8) -> Uuid {
+        let mut bytes = [seed; 16];
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Uuid::from_bytes(bytes)
+    }
+    #[test]
+    fn legacy_idle_stop_mapping_is_v7_and_preserves_random_bits() -> test_support::TestResult {
+        let old = legacy_v4(0x5a);
+        let at = time::OffsetDateTime::from_unix_timestamp(1_760_000_000)?
+            .replace_nanosecond(123_000_000)?;
+        let mapped = legacy_idle_stop_public_id(old, at)?;
+        assert_eq!(mapped.get_version_num(), 7);
+        let old_bytes = old.into_bytes();
+        let mapped_bytes = mapped.into_bytes();
+        assert_eq!(mapped_bytes[8] & 0xc0, 0x80);
+        let millis = u64::try_from(at.unix_timestamp_nanos() / 1_000_000)?;
+        assert_eq!(&mapped_bytes[..6], &millis.to_be_bytes()[2..]);
+        assert_eq!(mapped_bytes[6] & 0x0f, old_bytes[6] & 0x0f);
+        assert_eq!(mapped_bytes[7], old_bytes[7]);
+        assert_eq!(mapped_bytes[8] & 0x3f, old_bytes[8] & 0x3f);
+        assert_eq!(&mapped_bytes[9..], &old_bytes[9..]);
+        assert_eq!(legacy_idle_stop_public_id(old, at)?, mapped);
+        let decoded: contracts::OperationId = serde_json::from_value(json!(mapped.to_string()))?;
+        assert_eq!(decoded.as_uuid(), mapped);
+        assert!(
+            serde_json::from_value::<contracts::OperationId>(json!(old.to_string())).is_err(),
+            "legacy UUIDv4 must not satisfy the contract"
+        );
+        let request = json!({"idleStop":true});
+        assert!(legacy_internal_idle_stop(
+            old,
+            "stop",
+            "resource-worker",
+            "labweaver",
+            "labweaver-resource",
+            &request
+        ));
+        for (id, action, actor, issuer, client, request) in [
+            (old, "start", "resource-worker", "labweaver", "labweaver-resource", json!({"idleStop":true})),
+            (old, "stop", "learner", "labweaver", "labweaver-resource", json!({"idleStop":true})),
+            (old, "stop", "resource-worker", "other", "labweaver-resource", json!({"idleStop":true})),
+            (old, "stop", "resource-worker", "labweaver", "other-client", json!({"idleStop":true})),
+            (old, "stop", "resource-worker", "labweaver", "labweaver-resource", json!({})),
+            (old, "stop", "resource-worker", "labweaver", "labweaver-resource", json!({"idleStop":true,"extra":1})),
+            (Uuid::now_v7(), "stop", "resource-worker", "labweaver", "labweaver-resource", json!({"idleStop":true})),
+        ] {
+            assert!(!legacy_internal_idle_stop(
+                id, action, actor, issuer, client, &request
+            ));
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn legacy_idle_stop_rows_map_without_rewriting_local_ids() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let created_at = time::OffsetDateTime::from_unix_timestamp(1_760_000_000)?
+                .replace_nanosecond(123_000_000)?;
+            let legacy = legacy_v4(0x11);
+            let stop_for_user = legacy_v4(0x22);
+            let wrong_actor = legacy_v4(0x33);
+            let extra_request = legacy_v4(0x44);
+            let already_v7 = Uuid::now_v7();
+            for (id, actor, action, request, created) in [
+                (legacy, "resource-worker", "stop", json!({"idleStop":true}), created_at),
+                (stop_for_user, "resource-worker", "stop", json!({}), created_at),
+                (wrong_actor, "learner", "stop", json!({"idleStop":true}), created_at),
+                (extra_request, "resource-worker", "stop", json!({"idleStop":true,"extra":1}), created_at),
+                (already_v7, "resource-worker", "stop", json!({"idleStop":true}), created_at),
+            ] {
+                sqlx::query(
+                    "INSERT INTO resource.operations(operation_id,actor,actor_issuer,client_id,object_id,action,status,request,sync_pending,created_at) \
+                     VALUES($1,$2,'labweaver','labweaver-resource',$3,$4,'succeeded',$5,true,$6)",
+                )
+                .bind(id)
+                .bind(actor)
+                .bind(Uuid::now_v7())
+                .bind(action)
+                .bind(&request)
+                .bind(created)
+                .execute(&pool)
+                .await?;
+            }
+            let rows = sqlx::query("SELECT * FROM resource.operations ORDER BY operation_id")
+                .fetch_all(&pool)
+                .await?;
+            let expected = legacy_idle_stop_public_id(legacy, created_at)?;
+            for row in rows {
+                let local: Uuid = row.try_get("operation_id")?;
+                let published = published_operation_id(&row)?;
+                if local == legacy {
+                    assert_eq!(published, expected);
+                    assert_eq!(published.get_version_num(), 7);
+                    assert_ne!(published, local);
+                } else {
+                    assert_eq!(published, local);
+                }
+                let stored: Uuid = sqlx::query_scalar(
+                    "SELECT operation_id FROM resource.operations WHERE operation_id=$1",
+                )
+                .bind(local)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(stored, local);
+            }
+            Ok(())
+        })
+        .await
+    }
+    #[tokio::test]
+    async fn new_idle_stop_operations_use_uuid_v7() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let project = Uuid::now_v7();
+            sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'idle-project',$1)")
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            let cluster = Uuid::now_v7();
+            sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,'primary','https://api.invalid','credential','ca','https://access.invalid')")
+                .bind(cluster)
+                .execute(&pool)
+                .await?;
+            let machine = Uuid::now_v7();
+            let owner = Uuid::now_v7();
+            sqlx::query("INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,lifecycle,course_id,created_at) VALUES($1,$2,$2,$3,'workspace',$4,'container','ready',$5,now()-interval '2 hours')")
+                .bind(machine)
+                .bind(project)
+                .bind(cluster)
+                .bind(owner)
+                .bind(Uuid::now_v7())
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resource.activity(resource_id,last_interactive_at,last_flow_at) VALUES($1,now()-interval '2 hours',now()-interval '2 hours')")
+                .bind(machine)
+                .execute(&pool)
+                .await?;
+            let mut tx = pool.begin().await?;
+            assert_eq!(
+                governance::enqueue_idle_stops(&mut tx, &[machine], 3600).await?,
+                1
+            );
+            tx.commit().await?;
+            let row = sqlx::query("SELECT operation_id,action,status,request,actor,actor_issuer,client_id FROM resource.operations WHERE object_id=$1")
+                .bind(machine)
+                .fetch_one(&pool)
+                .await?;
+            let operation: Uuid = row.try_get("operation_id")?;
+            assert_eq!(operation.get_version_num(), 7);
+            assert_eq!(row.try_get::<String, _>("action")?, "stop");
+            assert_eq!(row.try_get::<String, _>("status")?, "accepted");
+            assert_eq!(row.try_get::<Value, _>("request")?, json!({"idleStop":true}));
+            assert_eq!(row.try_get::<String, _>("actor")?, "resource-worker");
+            assert_eq!(row.try_get::<String, _>("actor_issuer")?, "labweaver");
+            assert_eq!(row.try_get::<String, _>("client_id")?, "labweaver-resource");
+            Ok(())
+        })
+        .await
+    }
     #[tokio::test]
     async fn projection_failures_do_not_block_later_operations() {
         let visited = Arc::new(Mutex::new(Vec::new()));

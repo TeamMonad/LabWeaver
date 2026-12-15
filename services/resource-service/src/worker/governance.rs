@@ -4,6 +4,31 @@ use super::*;
 const RESERVATION_HOLD_PRIORITY_CLASS: &str = "lw-reservation-hold";
 /// How long before a reservation window its holds must already be scheduled.
 const RESERVATION_HOLD_LEAD_SECONDS: i64 = 600;
+pub(super) async fn enqueue_idle_stops(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ids: &[Uuid],
+    idle_seconds: i64,
+) -> Result<u64, Error> {
+    let operations: Vec<Uuid> = ids.iter().map(|_| Uuid::now_v7()).collect();
+    let stopped = sqlx::query(
+        "INSERT INTO resource.operations(operation_id,project_id,actor,client_id,object_id,action,status,request,actor_issuer)
+         SELECT picked.operation_id,l.project_id,'resource-worker','labweaver-resource',l.resource_id,'stop','accepted',
+                '{\"idleStop\":true}'::jsonb,'labweaver'
+         FROM unnest($1::uuid[],$2::uuid[]) AS picked(resource_id,operation_id)
+         JOIN resource.resource_locations l ON l.resource_id=picked.resource_id
+         LEFT JOIN resource.activity a ON a.resource_id=picked.resource_id
+         WHERE l.lifecycle='ready'
+           AND greatest(a.last_interactive_at,a.last_flow_at,l.created_at)<now()-make_interval(secs=>$3::bigint)
+           AND NOT EXISTS(SELECT FROM resource.operations o JOIN resource.resource_locations m ON m.resource_id=o.object_id
+              WHERE m.owner_id=l.owner_id AND m.course_id=l.course_id AND o.status IN ('accepted','running'))",
+    )
+    .bind(ids)
+    .bind(&operations)
+    .bind(idle_seconds)
+    .execute(&mut **tx)
+    .await?;
+    Ok(stopped.rows_affected())
+}
 
 /// A label selector alone cannot establish ownership. Only reconcile the
 /// deterministic Deployment and its corresponding hold template; a student
@@ -502,17 +527,10 @@ impl Worker {
             let mut tx = self.store.pool.begin().await?;
             sqlx::query("SELECT resource_id FROM resource.resource_locations WHERE resource_id=ANY($1)
                          ORDER BY resource_id FOR UPDATE").bind(&ids).execute(&mut *tx).await?;
-            let stopped = sqlx::query(
-                "INSERT INTO resource.operations(operation_id,project_id,actor,client_id,object_id,action,status,request,actor_issuer)
-                 SELECT gen_random_uuid(),l.project_id,'resource-worker','labweaver-resource',l.resource_id,'stop','accepted',
-                        '{\"idleStop\":true}'::jsonb,'labweaver'
-                 FROM resource.resource_locations l LEFT JOIN resource.activity a USING(resource_id)
-                 WHERE l.resource_id=ANY($1) AND l.lifecycle='ready'
-                   AND greatest(a.last_interactive_at,a.last_flow_at,l.created_at)<now()-make_interval(secs=>$2::bigint)
-                   AND NOT EXISTS(SELECT FROM resource.operations o JOIN resource.resource_locations m ON m.resource_id=o.object_id
-                      WHERE m.owner_id=l.owner_id AND m.course_id=l.course_id AND o.status IN ('accepted','running'))",
-            ).bind(&ids).bind(idle_seconds).execute(&mut *tx).await?;
-            if stopped.rows_affected()==ids.len() as u64 { tx.commit().await?; }
+            let stopped = enqueue_idle_stops(&mut tx, &ids, idle_seconds).await?;
+            if stopped == u64::try_from(ids.len()).unwrap_or(u64::MAX) {
+                tx.commit().await?;
+            }
         }
         Ok(())
     }
