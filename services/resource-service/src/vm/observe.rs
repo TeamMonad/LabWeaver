@@ -400,7 +400,7 @@ mod guest_access {
         assert_eq!(credential["source"]["secret"]["secretName"], crate::keys::SECRET_NAME);
         assert_eq!(credential["propagationMethod"], json!({"qemuGuestAgent":{"users":["debian"]}}));
         let cloud = seed(&vm, "userdata");
-        assert_eq!(cloud["user"], "debian");
+        assert_eq!(cloud["user"], json!({"name":"debian"}));
         assert_eq!(cloud["ssh_pwauth"], false);
         assert!(cloud.get("ssh_authorized_keys").is_none());
         vm.spec.initialization.ssh_authorized_keys.push(key(2));
@@ -450,7 +450,7 @@ mod guest_access {
             let spec = &machine.data["spec"]["template"]["spec"];
             assert_eq!(spec.get("accessCredentials").is_some(), guest_agent);
             let cloud = seed(&vm, "userdata");
-            assert_eq!(cloud["user"], "cloud-user");
+            assert_eq!(cloud["user"], json!({"name":"cloud-user"}));
             assert_eq!(cloud["ssh_pwauth"], false);
             assert!(cloud.get("ssh_authorized_keys").is_none());
         }
@@ -491,6 +491,8 @@ mod guest_access {
         let cidr = networks[0]["pod"]["vmNetworkCIDR"].as_str().unwrap();
         let gateway = crate::attached_network::first_usable(cidr)?;
         let primary = &ethernet["default"];
+        assert_eq!(primary["accept-ra"], false);
+        assert_eq!(primary["dhcp6"], false);
         assert_eq!(primary["dhcp4-overrides"]["use-routes"], false);
         assert_eq!(primary["routes"][0]["to"], "0.0.0.0/0");
         assert_eq!(primary["routes"][0]["via"], gateway.to_string());

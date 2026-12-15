@@ -57,7 +57,7 @@ fn cloud_config(plan: &VmPlan, keys: &DynamicObject) -> Result<String, Error> {
     // No distro default user (on Ubuntu that would create a sudo account).
     // The locked disk already contains the two unprivileged forced-command users.
     let config = json!({"users":[], "disable_root":true,"ssh_pwauth":false,"allow_public_ssh_keys":false,
-        "ssh_deletekeys":true,"ssh_genkeytypes":[],"ssh_keys":{
+        "ssh_deletekeys":true,"ssh_genkeytypes":["ed25519"],"ssh_keys":{
             "ed25519_private":private.as_str(),
             "ed25519_public":host.public_key().to_openssh().map_err(|_| invalid())?
         },"write_files":files,"ssh_quiet_keygen":true,"no_ssh_fingerprints":true});

@@ -14,7 +14,8 @@ const MEMBERS: [&str; 6] = ["lan-a", "lan-b", "client", "router", "server", "rep
 
 pub(super) fn images(template: &TemplateInput) -> Option<(Uuid, Uuid)> {
     if template.visibility != TemplateVisibility::Platform || template.owner_id.is_some()
-        || template.name != NAME || template.version != "1" || !template.parameters.is_empty()
+        || template.name != NAME || !matches!(template.version.as_str(), "1" | "2")
+        || !template.parameters.is_empty()
         || !template.shared_directory.as_ref().is_some_and(|d| d.backing == VolumeBacking::Local && d.size_gi_b == 5)
     {
         return None;
@@ -183,6 +184,10 @@ mod tests {
         }))?;
         let assignment = Uuid::from_u128(6);
         let facts = json!({"objectId":assignment,"intent":{"routingSample":true,"piEnabled":false}});
+        assert_eq!(images(&version.template), Some((image, report)));
+        version.template.version = "unreviewed".into();
+        assert!(images(&version.template).is_none());
+        version.template.version = "2".into();
         assert_eq!(images(&version.template), Some((image, report)));
         let members = template::instantiate(&version.template, &request.parameters)
             .map_err(|e| format!("{e:?}"))?;

@@ -1,7 +1,8 @@
 use auth::{ServiceAuthConfig, TransportSecurityMode, caller::CallerTokenVerifier};
 use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, time::Duration};
+use uuid::Uuid;
 pub mod local;
 pub mod postgres;
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -53,6 +54,65 @@ pub fn http() -> TestResult<reqwest::Client> {
         TransportSecurityMode::Strict,
     )?)
 }
+fn awaiting_settlement(problem: &Value) -> bool {
+    problem["diagnosticCode"] == "conflict"
+        && problem["violations"].as_array().is_some_and(|items| {
+            !items.is_empty() && items.iter().all(|item| {
+                item["field"] == "projectReference" && item["message"].as_str().is_some_and(|message| {
+                    message.starts_with("resource usage_interval ")
+                        || message.starts_with("resource billing_usage_interval ")
+                })
+            })
+        })
+}
+
+/// Deleting a workload closes its final usage interval. Supervisor must
+/// continue rejecting deletion of the project until Resource settles it.
+pub async fn delete_project_after_settlement(
+    http: &reqwest::Client,
+    base: &url::Url,
+    token: &str,
+    project: Uuid,
+    revision: u64,
+) -> TestResult {
+    let url = base.join(&format!("/api/v1/projects/{project}"))?;
+    let key = Uuid::now_v7().to_string();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = http.delete(url.clone()).bearer_auth(token)
+            .header("Idempotency-Key", &key)
+            .header("If-Match", revision)
+            .timeout(Duration::from_secs(15))
+            .send().await?;
+        let status = response.status();
+        let value: Value = response.json().await?;
+        if status == http::StatusCode::OK && value["deleted"] == true && value["id"] == project.to_string() {
+            return Ok(());
+        }
+        if status != http::StatusCode::CONFLICT || !awaiting_settlement(&value)
+            || tokio::time::Instant::now() >= deadline
+        {
+            return Err(format!("Project {project} deletion returned {status}: {value}").into());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[test]
+fn only_final_meter_references_are_transient() {
+    use serde_json::json;
+    let mut problem = json!({"diagnosticCode":"conflict","violations":[
+        {"field":"projectReference","message":"resource usage_interval 1"},
+        {"field":"projectReference","message":"resource billing_usage_interval 1"}
+    ]});
+    assert!(awaiting_settlement(&problem));
+    problem["violations"][1]["message"] = json!("resource volume 2");
+    assert!(!awaiting_settlement(&problem));
+    problem["violations"] = json!([]);
+    assert!(!awaiting_settlement(&problem));
+    assert!(!awaiting_settlement(&json!({"diagnosticCode":"conflict"})));
+}
+
 pub async fn caller_verifier(http: reqwest::Client) -> TestResult<CallerTokenVerifier> {
     Ok(CallerTokenVerifier::discover(
         &ServiceAuthConfig::new(

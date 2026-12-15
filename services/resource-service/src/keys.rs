@@ -60,6 +60,9 @@ pub(crate) fn canonical_public_key(line: &str) -> Option<String> {
     key.to_openssh().ok()
 }
 
+// Bulk reconciliation only exposes keys to projects that already own an eligible
+// machine, never idle or sandbox-only namespaces. An explicit single-project
+// read must work before the project's first machine row is inserted.
 async fn key_sets(
     pool: &PgPool,
     project: Option<Uuid>,
@@ -69,10 +72,10 @@ async fn key_sets(
          JOIN resource.access_subjects s USING (issuer,subject_id) \
          JOIN resource.access_ssh_keys k USING (issuer,subject_id) \
          WHERE m.role IN ('owner','editor') AND (s.account_status IS NULL OR s.account_status='active') \
-         AND ($1::uuid IS NULL OR m.project_id=$1) AND EXISTS (\
+         AND ($1::uuid IS NULL OR m.project_id=$1) AND ($1::uuid IS NOT NULL OR EXISTS (\
              SELECT 1 FROM resource.resource_locations l WHERE l.project_id=m.project_id \
              AND l.kind IN ('container','vm') AND l.owner_service IN ('project','workspace','experiment') \
-             AND l.lifecycle IN ('creating','ready','stopped'))",
+             AND l.lifecycle IN ('creating','ready','stopped')))",
     )
     .bind(project)
     .fetch_all(pool)
@@ -202,5 +205,144 @@ mod guest_access {
         assert_eq!(authorized_keys(&keys).0, b"two\n");
         keys.clear();
         assert!(authorized_keys(&keys).0.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod postgres_keys {
+    use super::*;
+    use test_support::{TestResult, postgres};
+
+    fn public_key(byte: u8) -> String {
+        let key = ssh_key::public::Ed25519PublicKey([byte; 32]);
+        ssh_key::PublicKey::from(key).to_openssh().unwrap()
+    }
+
+    async fn add_member(
+        pool: &PgPool,
+        project: Uuid,
+        subject: &str,
+        role: &str,
+        status: &str,
+        public_key: &str,
+    ) -> TestResult {
+        sqlx::query(
+            "INSERT INTO resource.access_subjects(issuer,subject_id,account_status) VALUES('issuer',$1,$2)",
+        )
+        .bind(subject)
+        .bind(status)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resource.access_ssh_keys(id,issuer,subject_id,public_key,fingerprint) VALUES($1,'issuer',$2,$3,$4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(subject)
+        .bind(public_key)
+        .bind(format!("fp-{subject}"))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resource.access_members(project_id,issuer,subject_id,role) VALUES($1,'issuer',$2,$3)",
+        )
+        .bind(project)
+        .bind(subject)
+        .bind(role)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn add_machine(
+        pool: &PgPool,
+        project: Uuid,
+        cluster: Uuid,
+        owner_service: &str,
+    ) -> TestResult {
+        sqlx::query(
+            "INSERT INTO resource.resource_locations(resource_id,project_id,billing_project_id,cluster_id,owner_service,owner_id,kind,lifecycle) VALUES($1,$2,$2,$3,$4,$2,'container','ready')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .bind(cluster)
+        .bind(owner_service)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_project_read_is_explicit_and_bulk_never_exposes_sandbox() -> TestResult {
+        postgres::run(|pool| async move {
+            let project = Uuid::now_v7();
+            let sandbox_project = Uuid::now_v7();
+            let cluster = Uuid::now_v7();
+            for id in [project, sandbox_project] {
+                sqlx::query("INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'key scope',$1)")
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resource.access_projects(project_id) VALUES($1)")
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+            }
+            sqlx::query("INSERT INTO resource.clusters(id,name,api_server,credential_secret_ref,ca_secret_ref,access_base_url) VALUES($1,$2,'https://api.invalid','credential','ca','https://access.invalid')")
+                .bind(cluster)
+                .bind(cluster.to_string())
+                .execute(&pool)
+                .await?;
+
+            let owner_key = public_key(1);
+            let editor_key = public_key(2);
+            let viewer_key = public_key(3);
+            let disabled_key = public_key(4);
+            let sandbox_key = public_key(5);
+            add_member(&pool, project, "owner", "owner", "active", &owner_key).await?;
+            add_member(&pool, project, "editor", "editor", "active", &editor_key).await?;
+            add_member(&pool, project, "viewer", "viewer", "active", &viewer_key).await?;
+            add_member(&pool, project, "disabled", "owner", "disabled", &disabled_key).await?;
+            add_member(&pool, sandbox_project, "sandbox", "owner", "active", &sandbox_key).await?;
+
+            let expected = BTreeSet::from([
+                canonical_public_key(&owner_key).unwrap(),
+                canonical_public_key(&editor_key).unwrap(),
+            ]);
+            assert_eq!(project_keys(&pool, project).await?, expected);
+            assert!(
+                key_sets(&pool, None).await?.is_empty(),
+                "bulk sync must clear idle project namespaces"
+            );
+
+            add_machine(&pool, sandbox_project, cluster, "sandbox").await?;
+            let bulk = key_sets(&pool, None).await?;
+            assert!(
+                !bulk.contains_key(&sandbox_project),
+                "sandbox-only projects must never receive project SSH keys"
+            );
+            assert!(!bulk.contains_key(&project));
+
+            add_machine(&pool, project, cluster, "project").await?;
+            let bulk = key_sets(&pool, None).await?;
+            assert_eq!(bulk.get(&project), Some(&expected));
+            assert!(!bulk.contains_key(&sandbox_project));
+
+            sqlx::query("UPDATE resource.access_subjects SET account_status='disabled' WHERE issuer='issuer' AND subject_id='editor'")
+                .execute(&pool)
+                .await?;
+            assert_eq!(
+                project_keys(&pool, project).await?,
+                BTreeSet::from([canonical_public_key(&owner_key).unwrap()])
+            );
+
+            sqlx::query("DELETE FROM resource.access_projects WHERE project_id=$1")
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            assert!(project_keys(&pool, project).await?.is_empty());
+            assert!(key_sets(&pool, None).await?.get(&project).is_none());
+            Ok(())
+        })
+        .await
     }
 }

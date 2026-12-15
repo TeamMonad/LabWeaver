@@ -55,6 +55,20 @@ class VmSelectionTests(unittest.TestCase):
             self.assertEqual(vm['spec']['systemDiskGiB'], 20)
             self.assertNotIn('gpu', vm['spec'])
 
+    def test_separate_driver_disk_only_changes_the_verified_v100_guest(self):
+        driver_id = UUID('e04a7b2d-28a5-4358-81ba-ee9fc57baff7')
+        image = {**self.disk, 'imageId': str(driver_id), 'sizeBytes': 24 << 30}
+        driver = seed.vm_disk([self.disk, image], driver_id, {}, option='--v100-image')
+        with redirect_stderr(StringIO()):
+            templates = seed.builtin_templates(self.ubuntu, None, None, None, self.disk, [self.group],
+                                               v100_disk=driver, verified_v100_group='lab')
+            specs = [r['spec'] for t in templates for r in t['resources'] if r['kind'] == 'vm']
+        gpu, = [s for s in specs if 'gpu' in s]
+        self.assertEqual((gpu['imageId'], gpu['systemDiskGiB']), (str(driver_id), 24))
+        self.assertEqual([s['imageId'] for s in specs if 'gpu' not in s], [str(self.image_id)] * 3)
+        with self.assertRaisesRegex(seed.SeedError, '--v100-image'):
+            seed.vm_disk([{**image, 'projectId': 'private'}], driver_id, {}, option='--v100-image')
+
     def test_restricted_disk_stays_exclusive_to_the_routing_flow(self):
         restricted = {**self.disk, 'vmCapabilities': {'defaultUser': 'lw-student', 'guestAgent': False}}
         grant = {'imageSha256': self.sha, 'templateVersionId': '019640db-5387-7f24-83d4-c0c984192637',
@@ -316,6 +330,19 @@ class SeedTests(unittest.TestCase):
             with self.assertRaises(seed.SeedError):
                 seed.check_content(changed, cpp, 'exercise')
         self.assertEqual(cpp['dueAt'], '2029-02-28T14:05:04.003Z')
+
+    def test_only_the_current_immutable_lesson_can_satisfy_a_seed(self):
+        before = {'grader': {'image': 'grader@sha256:' + 'a' * 64}}
+        after = {'grader': {'image': 'grader@sha256:' + 'b' * 64}}
+        first = {'experimentId': 'lab', 'version': 1, 'snapshot': before}
+        second = {'experimentId': 'lab', 'version': 2, 'snapshot': after}
+        self.assertIsNone(seed.installed_release([], 'lab', after, 'C'))
+        for versions in ([first, second], [second, first]):
+            self.assertIs(seed.installed_release(iter(versions), 'lab', after, 'C'), second)
+            with self.assertRaises(seed.SeedError):
+                seed.installed_release(versions, 'lab', before, 'C')
+            with self.assertRaises(seed.SeedError):
+                seed.installed_release(versions, 'other', after, 'C')
 
     def test_run_both_compilers_and_check_the_example_artifact(self):
         with tempfile.TemporaryDirectory() as work:

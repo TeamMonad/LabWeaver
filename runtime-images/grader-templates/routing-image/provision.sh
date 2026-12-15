@@ -50,9 +50,11 @@ Match User lw-probe
 Match User lw-student
     ForceCommand lw-course
 EOF
+# NoCloud writes the role and host identity before cloud-config. Waiting for
+# cloud-final here would cycle through multi-user.target and skip these jobs.
 cat > /etc/systemd/system/lw-sshd.service <<'EOF'
 [Unit]
-After=cloud-final.service
+After=cloud-config.service
 ConditionPathExists=/etc/lw-routing/resource
 ConditionPathExists=/etc/ssh/ssh_host_ed25519_key
 [Service]
@@ -64,10 +66,9 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
+# A socket starts before network setup. The helper verifies the enrolled
+# client role on every request, not at socket creation.
 cat > /etc/systemd/system/lw-routing.socket <<'EOF'
-[Unit]
-After=cloud-final.service
-ConditionPathExists=/etc/lw-routing/role
 [Socket]
 ListenStream=/run/lw-routing.sock
 SocketMode=0600
@@ -75,7 +76,7 @@ SocketUser=lw-student
 Accept=yes
 MaxConnections=2
 [Install]
-WantedBy=multi-user.target
+WantedBy=sockets.target
 EOF
 cat > /etc/systemd/system/lw-routing@.service <<'EOF'
 [Service]
@@ -110,7 +111,7 @@ table inet lw_course {
 EOF
 cat > /etc/systemd/system/lw-router.service <<'EOF'
 [Unit]
-After=cloud-final.service
+After=cloud-config.service
 ConditionPathExists=/etc/lw-routing/role
 [Service]
 Type=oneshot

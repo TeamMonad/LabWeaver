@@ -446,7 +446,7 @@ pub(crate) fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
                 "match":{"macaddress":mac},"optional":true,
                 "addresses":[MASQUERADE_GUEST],
                 "routes":[{"to":"0.0.0.0/0","via":MASQUERADE_GATEWAY,"metric":100}],
-                "dhcp4":true,"dhcp6":false,"dhcp-identifier":"mac",
+                "dhcp4":true,"dhcp6":false,"accept-ra":false,"dhcp-identifier":"mac",
                 "dhcp4-overrides":{"use-routes":false}
             })
         } else if let Some(scope) = &plan.bindings.routing_sample {
@@ -484,7 +484,7 @@ fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
         "ssh_deletekeys":true,"ssh_genkeytypes":["ed25519","rsa"],
         "bootcmd":[["cloud-init-per","instance","machine-id","sh","-c","rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup"]]});
     if let Some(caps) = &plan.bindings.image_capabilities {
-        config["user"] = json!(caps.default_user);
+        config["user"] = json!({"name": caps.default_user});
     }
     if !plan.spec.initialization.ssh_authorized_keys.is_empty() {
         config["ssh_authorized_keys"] = json!(plan.spec.initialization.ssh_authorized_keys);

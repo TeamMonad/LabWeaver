@@ -115,16 +115,12 @@ class Portal:
             seen.add(cursor)
             query['cursor'] = cursor
 
-    def ensure(self, path, label, body, existing, *, release_for=None):
+    def ensure(self, path, label, body, existing):
         if existing is None:
             row = self.request(path, body=body, label=label)
         else:
             row = existing
-        if release_for is not None:
-            check_content(row, {'experimentId': release_for, 'version': 1}, label)
-            check_content(row['snapshot'], body, label)
-        else:
-            check_content(row, body, label)
+        check_content(row, body, label)
         print(f'{"已复用" if existing else "已发布"}：{label}  {identifier(row)}')
         return row
 
@@ -156,7 +152,7 @@ def builtin(images, name, registry, *, required=True):
     return image
 
 
-def vm_disk(images, selected, config):
+def vm_disk(images, selected, config, *, option='--vm-image'):
     # A catalog digest establishes identity, not that cloud-init, SSH and
     # virtiofs work together. Only the operator can attest to those checks.
     if selected is None:
@@ -165,10 +161,10 @@ def vm_disk(images, selected, config):
                    and i['projectId'] is None and i['source'].get('upload', {}).get('format') in ('qcow2', 'raw')
                    and identifier(i, 'imageId') == str(selected)), 'VM')
     if disk is None:
-        raise SeedError('--vm-image 必须是本阶段已就绪的公共 VM 磁盘（不支持 LXC 或项目私有镜像）。')
+        raise SeedError(f'{option} 必须是本阶段已就绪的公共 VM 磁盘（不支持 LXC 或项目私有镜像）。')
     sha = disk['source']['upload']['sha256']
     if not re.fullmatch('[0-9a-f]{64}', sha) or disk['digest'] != 'sha256:' + sha or not disk['sizeBytes']:
-        raise SeedError('--vm-image 的上传摘要、平台核验摘要或虚拟容量无效。')
+        raise SeedError(f'{option} 的上传摘要、平台核验摘要或虚拟容量无效。')
     # The same restricted disk can have a different catalog ID in every stage.
     grants = config.get('routingSample') or {}
     if not isinstance(grants, dict) or any(g is not None and not isinstance(g, dict) for g in grants.values()):
@@ -311,7 +307,7 @@ def pytorch_template(image, grant, groups):
     return template('PyTorch 2.14.1 · CUDA 12.6 · P40', dev)
 
 
-def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups, *, verified_v100_group=None):
+def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups, *, verified_v100_group=None, v100_disk=None):
     yield template('Ubuntu 24.04 · 单机开发与数据分析', container('dev', ubuntu, online=True))
     if desktop and (desktop['capabilities'] or {}).get('desktop') is True:
         yield template('Ubuntu 24.04 · 图形桌面', container('desktop', desktop, online=True, desktop=True))
@@ -345,7 +341,7 @@ def builtin_templates(ubuntu, docker, desktop, cuda, disk, groups, *, verified_v
     yield template('Ubuntu 24.04 · 容器与 VM 共享 /workspace', container('dev', ubuntu), vm(disk, depends=('dev',)))
     yield template('Ubuntu 24.04 · VM 网络共享目录', vm(disk), backing='network')
     if verified_v100_group is not None:
-        yield template('Ubuntu 24.04 · V100 直通 VM（需 GPU 配额）', vm(disk, group=verified_v100_group))
+        yield template('Ubuntu 24.04 · V100 直通 VM（需 GPU 配额）', vm(v100_disk or disk, group=verified_v100_group))
     else:
         print('未发布 V100 直通 VM：需操作员实测同一磁盘在目标节点组上的直通与驱动后，'
               '显式传入 --verified-v100-group；命令本身不检测来宾系统。', file=sys.stderr)
@@ -621,6 +617,16 @@ def routing_ready(api, course, template, labs):
                             f'空项目至少需要 {describe_quota(ROUTING_DEMAND)}。')
 
 
+def installed_release(rows, experiment, desired, label):
+    # Teachers may explicitly publish a new, immutable version after a grader
+    # update. Never choose an older match over a conflicting current release.
+    latest = max(rows, key=lambda row: row['version'], default=None)
+    if latest is not None:
+        check_content(latest, {'experimentId': experiment}, label)
+        check_content(latest['snapshot'], desired, label)
+    return latest
+
+
 def publish_lesson(api, pid, cid, labs, title, make_release, *, label=None):
     lab = api.ensure('experiments', label or title, {'title': title, 'projectId': pid, 'courseId': cid},
                      unique((item for item in labs if item['title'] == title), title))
@@ -629,7 +635,15 @@ def publish_lesson(api, pid, cid, labs, title, make_release, *, label=None):
     release = make_release(lab['createdAt'])
     if datetime.fromisoformat(release['dueAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc):
         raise SeedError(f'{title} 已过截止日期；请由教师发布新的开放时间，不自动改写历史版本。')
-    api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), release_for=lid)
+    release_label = title + ' · Release'
+    current = installed_release(api.pages(path), lid, release, release_label)
+    if current is None:
+        current = api.request(path, body=release, label=release_label)
+        check_content(current, {'experimentId': lid, 'version': 1}, release_label)
+        check_content(current['snapshot'], release, release_label)
+        print(f'已发布：{release_label}  {identifier(current)}')
+    else:
+        print(f'已复用：{release_label}  {identifier(current)}')
     print(f'实验：{api.base}/experiments/experiments/{lid}')
 
 
@@ -713,10 +727,14 @@ def main():
                            help='仅在已实测该 Ubuntu 平台盘 BIOS/cloud-init 启动、SSH 和 virtiofs 后选择；默认不发布普通 VM')
     selection.add_argument('--routing-image-sha256', help='仅申领已核准的限权路由教学模板版本')
     parser.add_argument('--verified-v100-group',
-                        help='须与 --vm-image 联用；确认该盘在该节点组的 V100 直通和驱动已实测通过，不执行硬件检测')
+                        help='须与 --vm-image 联用；确认直通模板所用磁盘在该节点组实测通过 V100 直通和驱动检查')
+    parser.add_argument('--v100-image', type=UUID,
+                        help='已实测并预装匹配驱动的 Ubuntu 公共盘，仅用于 V100 直通模板；省略时沿用 --vm-image')
     selection.add_argument('--routing-course', type=UUID)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.v100_image and not args.verified_v100_group:
+        raise SeedError('--v100-image 必须与 --verified-v100-group 联用。')
     if args.verified_v100_group is not None and not args.vm_image:
         raise SeedError('--verified-v100-group 必须与 --vm-image 联用。')
     if args.routing_course is not None and (args.kind != 'samples' or args.routing_course.version != 7):
@@ -748,6 +766,7 @@ def main():
         if policies.get('public-web') != 'public':
             raise SeedError('单机开发环境要求 public-web 出网策略。')
         disk = vm_disk(images, args.vm_image, config)
+        v100_disk = vm_disk(images, args.v100_image, config, option='--v100-image')
         groups = api.request('node-groups')['items']
         if disk:
             caps = vm_capabilities(api)
@@ -758,7 +777,7 @@ def main():
                          builtin(images, 'ubuntu-24.04-docker', api.registry, required=False),
                          builtin(images, 'ubuntu-24.04-desktop', api.registry, required=False),
                          builtin(images, 'cuda-check', api.registry, required=False),
-                         disk, groups, verified_v100_group=args.verified_v100_group))
+                         disk, groups, verified_v100_group=args.verified_v100_group, v100_disk=v100_disk))
         torch = builtin(images, PYTORCH, api.registry, required=False)
         verified = pytorch_p40(config, args.stage, torch and torch['digest'])
         torch_template = pytorch_template(torch, verified, groups)

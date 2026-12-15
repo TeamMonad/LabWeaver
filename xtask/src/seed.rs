@@ -25,10 +25,13 @@ pub(crate) enum SeedCommand {
         /// boots via BIOS/cloud-init and supports SSH and virtiofs. No VM disk is auto-selected.
         #[arg(long)]
         vm_image: Option<Uuid>,
-        /// Confirm real V100 passthrough and guest driver operation on this exact disk and node
-        /// group. Requires --vm-image. Operator attestation, not a hardware test.
+        /// Confirm real V100 passthrough and guest driver operation on the chosen V100 disk
+        /// in this group. Uses --vm-image unless a separate --v100-image is provided.
         #[arg(long, requires = "vm_image")]
         verified_v100_group: Option<String>,
+        /// Public, tested Ubuntu disk with a matching V100 driver. Only the GPU template uses it.
+        #[arg(long, requires = "verified_v100_group")]
+        v100_image: Option<Uuid>,
         /// Only reserve the three-node template ID for this approved teaching disk (64 lowercase hex digits).
         #[arg(long, conflicts_with = "vm_image")]
         routing_image_sha256: Option<String>,
@@ -55,6 +58,7 @@ pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
             options,
             vm_image,
             verified_v100_group,
+            v100_image,
             routing_image_sha256,
         } => {
             process.arg("builtin");
@@ -63,6 +67,9 @@ pub(crate) fn run(command: SeedCommand) -> Result<(), AppError> {
             }
             if let Some(group) = verified_v100_group {
                 process.arg("--verified-v100-group").arg(group);
+            }
+            if let Some(image) = v100_image {
+                process.arg("--v100-image").arg(image.to_string());
             }
             if let Some(digest) = routing_image_sha256 {
                 process.arg("--routing-image-sha256").arg(digest);

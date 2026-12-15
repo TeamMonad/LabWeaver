@@ -410,6 +410,21 @@ pub async fn authorize_create(
     let routing_digest = routing_sample.as_ref()
         .and_then(|_| digest?.strip_prefix("sha256:")).map(str::to_owned);
     let managed = image_capabilities.as_ref().is_some_and(|caps| caps.guest_agent);
+    // A project's first VM can arrive before the 15 s access tick, right after
+    // its owner registered keys or created the project. Refresh the replicated
+    // memberships and subject keys from the supervisor snapshot before freezing
+    // static keys, validating explicit registered keys or publishing the
+    // guest-agent Secret, without fanning out Secret writes to every project
+    // namespace.
+    crate::access_sync::refresh(
+        pool,
+        &crate::access_sync::Feed {
+            http: &s.identity.http,
+            tokens: &s.identity.tokens,
+            supervisor: &s.identity.supervisor,
+        },
+    )
+    .await?;
     let registered = if managed && spec.ssh_authorized_keys.is_empty() {
         BTreeSet::new()
     } else {

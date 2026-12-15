@@ -51,7 +51,7 @@ def network_template(disk, *, verified_vm_image, report_image):
         return _skip('报告容器需要本站已就绪的 ubuntu-24.04 内置镜像及完整 digest。')
     image = str(UUID(disk['imageId']))
     report = str(UUID(report_image['imageId']))
-    return {'name': TEMPLATE_NAME, 'version': '1', 'visibility': 'platform', 'ownerId': None,
+    return {'name': TEMPLATE_NAME, 'version': '2', 'visibility': 'platform', 'ownerId': None,
             'parameters': {}, 'sharedDirectory': {'sizeGiB': 5, 'backing': 'local'},
             'resources': [
                 _member('lan-a', 'network', {'subnet': {'cidr': '192.168.40.0/24', 'gateway': '192.168.40.1'}}),
