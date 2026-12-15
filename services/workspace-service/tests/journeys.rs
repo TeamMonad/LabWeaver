@@ -250,19 +250,13 @@ impl Fixture {
                 StatusCode::OK,
             )
             .await?;
-        let (status, value) = self
-            .request(
-                &self.user,
-                Method::DELETE,
-                &format!("/api/v1/projects/{}", self.project),
-                Value::Null,
-                Some(project["revision"].to_string()),
-            )
-            .await?;
-        if status != StatusCode::OK {
-            return Err(format!("Project cleanup failed: {value}").into());
-        }
-        Ok(())
+        test_support::delete_project_after_settlement(
+            &self.http,
+            &self.base,
+            &self.user,
+            self.project,
+            project["revision"].as_u64().ok_or("missing project revision")?,
+        ).await
     }
 }
 async fn run<F, Fut>(body: F) -> Result

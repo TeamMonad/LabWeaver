@@ -34,6 +34,8 @@ schemars.workspace = true
 tower.workspace = true
 futures-util.workspace = true
 
+[dev-dependencies]
+test-support = { path = "../../crates/test-support" }
 
 [lints]
 workspace = true

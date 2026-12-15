@@ -517,23 +517,14 @@ impl Cluster {
                 first.get_or_insert(error);
             }
         }
-        let (status, body) = self
-            .request(
-                Principal::UserA,
-                "DELETE",
-                &format!("/api/v1/projects/{}", self.project),
-                &[("If-Match", self.project_revision.to_string())],
-                None,
-            )
-            .await?;
-        if !(200..300).contains(&status) {
-            first.get_or_insert_with(|| {
-                format!(
-                    "Project {} deletion returned {status}: {body}",
-                    self.project
-                )
-                .into()
-            });
+        if let Err(error) = test_support::delete_project_after_settlement(
+            &self.http,
+            &self.supervisor,
+            &self.token(Principal::UserA).await?,
+            self.project,
+            self.project_revision,
+        ).await {
+            first.get_or_insert(error);
         }
         first.map_or(Ok(()), Err)
     }

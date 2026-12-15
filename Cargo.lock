@@ -6206,6 +6206,7 @@ dependencies = [
  "sqlx",
  "ssh-key",
  "telemetry",
+ "test-support",
  "thiserror 2.0.18",
  "time",
  "tokio",
