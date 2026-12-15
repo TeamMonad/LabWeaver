@@ -145,7 +145,7 @@ pub async fn create_session(
     let secret = random()?;
     let encrypted = encrypt(keys, id, &input.secrets)?;
     sqlx::query("INSERT INTO access.browser_sessions(id,session_sha256,issuer,subject_id,client_id,actor_id,provider_session_id,encrypted_tokens,encryption_key_id,csrf_sha256,expires_at,idle_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+make_interval(secs=>$11),now()+make_interval(secs=>$12))")
-        .bind(id).bind(digest(&secret)).bind(input.issuer).bind(input.subject).bind(input.client).bind(actor_id(input.issuer,input.subject)).bind(input.sid.map(digest)).bind(encrypted.payload).bind(encrypted.key_id).bind(digest(&input.secrets.csrf)).bind(f64::from(input.ttl)).bind(f64::from(input.idle)).execute(pool).await?;
+        .bind(id).bind(digest(&secret)).bind(input.issuer).bind(input.subject).bind(input.client).bind(actor_id(input.issuer,input.subject)).bind(input.sid.map(digest)).bind(encrypted.payload).bind(encrypted.key_id).bind(digest(&input.secrets.csrf)).bind(f64::from(input.ttl)).bind(f64::from(input.idle.min(input.ttl))).execute(pool).await?;
     Ok(secret)
 }
 pub async fn load_session(
