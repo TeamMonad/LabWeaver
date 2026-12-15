@@ -86,6 +86,7 @@ pub struct Worker {
     pub backup: Option<crate::backup::Backup>,
     /// Prometheus base for the idle auto-stop CPU check.
     pub prometheus: url::Url,
+    pub operation_projection_cursor: Arc<std::sync::Mutex<Option<(time::OffsetDateTime, Uuid)>>>,
 }
 impl Worker {
     async fn scoped_resource(&self, id: Uuid) -> Result<contracts::resource::Resource, Error> {
@@ -500,45 +501,146 @@ fn chrono_now() -> Result<k8s_openapi::chrono::DateTime<k8s_openapi::chrono::Utc
     )
     .ok_or_else(|| Error::invalid("Clock outside timestamp range"))
 }
+async fn project_all<T, F, Fut>(items: Vec<T>, mut project: F) -> Result<(), Error>
+where
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = Result<(), Error>>,
+{
+    let mut first_error = None;
+    for item in items {
+        if let Err(error) = project(item).await {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+type OperationProjectionCursor = std::sync::Mutex<Option<(time::OffsetDateTime, Uuid)>>;
+const OPERATION_PROJECTION_BATCH: usize = 50;
+async fn pending_operations(
+    pool: &sqlx::PgPool,
+    cluster_id: Uuid,
+    cursor: &OperationProjectionCursor,
+) -> Result<Vec<sqlx::postgres::PgRow>, Error> {
+    let batch = i64::try_from(OPERATION_PROJECTION_BATCH)
+        .map_err(|_| Error::invalid("Invalid operation projection batch size"))?;
+    loop {
+        let selected = cursor
+            .lock()
+            .map_err(|_| Error::unavailable("Operation projection cursor unavailable"))?
+            .clone();
+        let (after_created, after_id) = match selected {
+            Some((created_at, operation_id)) => (Some(created_at), operation_id),
+            None => (None, Uuid::nil()),
+        };
+        let rows = sqlx::query("SELECT o.* FROM resource.operations o LEFT JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE (l.cluster_id=$1 OR l.resource_id IS NULL) AND o.sync_pending AND o.action<>'billing.charge' AND ($2::timestamptz IS NULL OR (o.created_at,o.operation_id)>($2,$3)) ORDER BY o.created_at,o.operation_id LIMIT $4")
+            .bind(cluster_id)
+            .bind(after_created)
+            .bind(after_id)
+            .bind(batch)
+            .fetch_all(pool)
+            .await?;
+        let mut guard = cursor
+            .lock()
+            .map_err(|_| Error::unavailable("Operation projection cursor unavailable"))?;
+        if rows.is_empty() {
+            if selected.is_some() {
+                *guard = None;
+                continue;
+            }
+            break Ok(rows);
+        }
+        if rows.len() < OPERATION_PROJECTION_BATCH {
+            *guard = None;
+        } else {
+            let last = rows
+                .last()
+                .ok_or_else(|| Error::invalid("Operation projection batch is empty"))?;
+            *guard = Some((last.try_get("created_at")?, last.try_get("operation_id")?));
+        }
+        break Ok(rows);
+    }
+}
 impl Worker {
     async fn sync_operations(&self) -> Result<(), Error> {
-        let rows=sqlx::query("SELECT o.* FROM resource.operations o LEFT JOIN resource.resource_locations l ON l.resource_id=o.object_id WHERE (l.cluster_id=$1 OR l.resource_id IS NULL) AND o.sync_pending AND o.action<>'billing.charge' ORDER BY o.created_at,o.operation_id LIMIT 50").bind(self.cluster_id).fetch_all(&self.store.pool).await?;
-        for row in rows {
-            let id: Uuid = row.try_get("operation_id")?;
-            let status: String = row.try_get("status")?;
-            let event = json!({"sourceService":"resource","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":crate::timestamp(row.try_get("created_at")?)?});
-            let target = self
-                .supervisor_base
-                .join("/internal/v1/user-operations")
-                .map_err(|_| Error::invalid("Invalid Supervisor projection endpoint"))?;
-            let mut headers = http::HeaderMap::new();
-            self.outbound_tokens
-                .bearer_auth_for(
-                    &mut headers,
-                    "labweaver-supervisor",
-                    &std::collections::BTreeSet::from(["invoke".into()]),
-                )
-                .await
-                .map_err(|_| {
-                    Error::unavailable("Operation projection authentication unavailable")
-                })?;
-            let response = self
-                .outbound_http
-                .post(target)
-                .headers(headers)
-                .json(&event)
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                return Err(Error::unavailable(
-                    "Supervisor operation projection unavailable",
-                ));
+        let rows = pending_operations(
+            &self.store.pool,
+            self.cluster_id,
+            &self.operation_projection_cursor,
+        )
+        .await?;
+        project_all(rows, |row| async move { self.sync_operation(&row).await }).await
+    }
+    async fn sync_operation(&self, row: &sqlx::postgres::PgRow) -> Result<(), Error> {
+        let id: Uuid = row.try_get("operation_id")?;
+        let status: String = row.try_get("status")?;
+        match self.project_operation(row, id, &status).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                tracing::warn!(
+                    event = "resource.operation.projection.failed",
+                    operation_id = %id,
+                    status = %status,
+                    diagnostic_code = %error.code,
+                    http_status = error.status.as_u16(),
+                    sync_pending = true,
+                );
+                Err(error)
             }
-            if status == "succeeded" && row.try_get::<Value,_>("request")?["idleStop"] == true {
-                self.notify_idle(id, row.try_get("object_id")?).await?;
-            }
-            sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.store.pool).await?;
         }
+    }
+    async fn project_operation(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        id: Uuid,
+        status: &str,
+    ) -> Result<(), Error> {
+        let event = json!({"sourceService":"resource","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":crate::timestamp(row.try_get("created_at")?)?});
+        let target = self
+            .supervisor_base
+            .join("/internal/v1/user-operations")
+            .map_err(|_| Error::invalid("Invalid Supervisor projection endpoint"))?;
+        let mut headers = http::HeaderMap::new();
+        self.outbound_tokens
+            .bearer_auth_for(
+                &mut headers,
+                "labweaver-supervisor",
+                &std::collections::BTreeSet::from(["invoke".into()]),
+            )
+            .await
+            .map_err(|_| {
+                Error::unavailable("Operation projection authentication unavailable")
+            })?;
+        let response = self
+            .outbound_http
+            .post(target)
+            .headers(headers)
+            .json(&event)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable("Supervisor operation projection unavailable"))?;
+        let http_status = response.status();
+        if !http_status.is_success() {
+            let problem: Value = response.json().await.unwrap_or(Value::Null);
+            let code = problem["diagnosticCode"]
+                .as_str()
+                .filter(|code| contracts::diagnostic::PLATFORM_DIAGNOSTICS.contains(code))
+                .unwrap_or("cluster_unavailable");
+            return Err(Error::new(
+                http_status,
+                code,
+                problem["detail"]
+                    .as_str()
+                    .unwrap_or("Supervisor rejected operation projection"),
+            ));
+        }
+        if status == "succeeded" && row.try_get::<Value, _>("request")?["idleStop"] == true {
+            self.notify_idle(id, row.try_get("object_id")?).await?;
+        }
+        sqlx::query("UPDATE resource.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2")
+            .bind(id)
+            .bind(status)
+            .execute(&self.store.pool)
+            .await?;
         Ok(())
     }
 }
@@ -555,5 +657,82 @@ impl Worker {
         namespaces
             .send_if_modified(|owned| owned.reconcile_snapshot(revision, projects.iter().copied()));
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+    use std::sync::{Arc, Mutex};
+    #[tokio::test]
+    async fn projection_failures_do_not_block_later_operations() {
+        let visited = Arc::new(Mutex::new(Vec::new()));
+        let result = project_all(vec![1, 2, 3], |item| {
+            let visited = Arc::clone(&visited);
+            async move {
+                visited
+                    .lock()
+                    .map_err(|_| Error::unavailable("lock poisoned"))?
+                    .push(item);
+                if item == 1 {
+                    Err(Error::conflict("persistent projection conflict"))
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            result.err().map(|error| (error.status, error.code)),
+            Some((http::StatusCode::CONFLICT, "conflict".into()))
+        );
+        assert_eq!(*visited.lock().expect("visited lock"), vec![1, 2, 3]);
+    }
+    #[tokio::test]
+    async fn projection_rotation_reaches_rows_after_a_full_failed_batch() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let cluster = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO resource.operations(operation_id,actor,client_id,object_id,action,status,sync_pending,created_at) \
+                 SELECT gen_random_uuid(),'actor','labweaver-resource',gen_random_uuid(),'stop','failed',true,now()+make_interval(secs=>g) \
+                 FROM generate_series(1,60) g",
+            )
+            .execute(&pool)
+            .await?;
+            let cursor = Mutex::new(None);
+            let first = pending_operations(&pool, cluster, &cursor).await?;
+            assert_eq!(first.len(), 50);
+            let first_ids: Vec<Uuid> = first
+                .iter()
+                .map(|row| row.try_get("operation_id"))
+                .collect::<Result<_, _>>()?;
+            assert!(cursor.lock().expect("cursor lock").is_some());
+            let second = pending_operations(&pool, cluster, &cursor).await?;
+            assert_eq!(second.len(), 10);
+            let second_ids: Vec<Uuid> = second
+                .iter()
+                .map(|row| row.try_get("operation_id"))
+                .collect::<Result<_, _>>()?;
+            assert!(
+                first_ids
+                    .iter()
+                    .all(|operation| !second_ids.contains(operation))
+            );
+            assert!(cursor.lock().expect("cursor lock").is_none());
+            let last_second = second.last().ok_or("second batch empty")?;
+            *cursor.lock().expect("cursor lock") = Some((
+                last_second.try_get("created_at")?,
+                last_second.try_get("operation_id")?,
+            ));
+            let wrapped = pending_operations(&pool, cluster, &cursor).await?;
+            assert_eq!(wrapped.len(), 50);
+            let wrapped_ids: Vec<Uuid> = wrapped
+                .iter()
+                .map(|row| row.try_get("operation_id"))
+                .collect::<Result<_, _>>()?;
+            assert_eq!(wrapped_ids, first_ids);
+            Ok(())
+        })
+        .await
     }
 }

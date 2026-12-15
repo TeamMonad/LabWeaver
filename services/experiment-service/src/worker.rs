@@ -799,30 +799,70 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await?;
+        let mut first_error = None;
         for row in rows {
             let id: Uuid = row.try_get("operation_id")?;
             let status: String = row.try_get("status")?;
-            let at: time::OffsetDateTime = row.try_get("created_at")?;
-            let event = json!({"sourceService":"experiment","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":contracts::UtcTimestamp::from_utc(at).map_err(|_|crate::downstream())?});
-            let response = c
-                .request(
-                    &c.supervisor,
-                    "labweaver-supervisor",
-                    Method::POST,
-                    "/internal/v1/user-operations",
-                    None,
-                    None,
-                )
-                .await?
-                .json(&event)
-                .send()
-                .await
-                .map_err(|_| crate::downstream())?;
-            if !response.status().is_success() {
-                return Err(crate::downstream());
+            match self.project_operation(&row, id, &status, c).await {
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        event = "experiment.operation_projection.failed",
+                        operation_id = %id,
+                        status = %status,
+                        diagnostic_code = %error.code,
+                        http_status = error.status.as_u16(),
+                        sync_pending = true,
+                    );
+                    first_error.get_or_insert(error);
+                }
             }
-            sqlx::query("UPDATE experiment.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2").bind(id).bind(status).execute(&self.pool).await?;
         }
+        first_error.map_or(Ok(()), Err)
+    }
+    async fn project_operation(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        id: Uuid,
+        status: &str,
+        c: &Clients,
+    ) -> Result<(), Error> {
+        let at: time::OffsetDateTime = row.try_get("created_at")?;
+        let event = json!({"sourceService":"experiment","sourceOperationId":id,"projectId":row.try_get::<Option<Uuid>,_>("project_id")?,"actor":row.try_get::<String,_>("actor")?,"actorIssuer":row.try_get::<String,_>("actor_issuer")?,"clientId":row.try_get::<String,_>("client_id")?,"objectId":row.try_get::<Uuid,_>("object_id")?,"action":row.try_get::<String,_>("action")?,"status":status,"createdAt":contracts::UtcTimestamp::from_utc(at).map_err(|_|crate::downstream())?});
+        let response = c
+            .request(
+                &c.supervisor,
+                "labweaver-supervisor",
+                Method::POST,
+                "/internal/v1/user-operations",
+                None,
+                None,
+            )
+            .await?
+            .json(&event)
+            .send()
+            .await
+            .map_err(|_| crate::downstream())?;
+        let http_status = response.status();
+        if !http_status.is_success() {
+            let problem: Value = response.json().await.unwrap_or(Value::Null);
+            let code = problem["diagnosticCode"]
+                .as_str()
+                .filter(|code| contracts::diagnostic::PLATFORM_DIAGNOSTICS.contains(code))
+                .unwrap_or("cluster_unavailable");
+            return Err(Error::new(
+                http_status,
+                code,
+                problem["detail"]
+                    .as_str()
+                    .unwrap_or("Supervisor rejected operation projection"),
+            ));
+        }
+        sqlx::query("UPDATE experiment.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2")
+            .bind(id)
+            .bind(status)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }

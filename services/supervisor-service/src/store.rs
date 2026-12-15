@@ -503,6 +503,72 @@ impl Store {
             created_at: timestamp(row.try_get("created_at")?)?,
         })
     }
+    /// Projects one trusted source service's operation event into the platform
+    /// timeline. Identity and creation time are immutable across retries.
+    pub async fn project_user_operation(
+        &self,
+        event: &UserOperationEvent,
+    ) -> Result<(), Error> {
+        let mut tx = self.pool.begin().await?;
+        let status = serde_json::to_value(event.status)?;
+        let status = status
+            .as_str()
+            .ok_or_else(|| Error::invalid("Invalid operation status"))?;
+        sqlx::query("INSERT INTO platform.user_operations(source_service,source_operation_id,project_id,actor,client_id,object_id,action,status,created_at,actor_issuer) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
+            .bind(&event.source_service)
+            .bind(event.source_operation_id.as_uuid())
+            .bind(event.project_id.map(ProjectId::as_uuid))
+            .bind(&event.actor)
+            .bind(&event.client_id)
+            .bind(event.object_id)
+            .bind(&event.action)
+            .bind(status)
+            .bind(event.created_at.get())
+            .bind(&event.actor_issuer)
+            .execute(&mut *tx)
+            .await?;
+        let row=sqlx::query("SELECT to_jsonb(u) AS facts,created_at FROM platform.user_operations u WHERE source_service=$1 AND source_operation_id=$2 FOR UPDATE").bind(&event.source_service).bind(event.source_operation_id.as_uuid()).fetch_optional(&mut *tx).await?.ok_or_else(||Error::conflict("Operation ID belongs to another source"))?;
+        let existing: Value = row.try_get("facts")?;
+        for (key, value) in [
+            ("actor", json!(event.actor)),
+            ("actor_issuer", json!(event.actor_issuer)),
+            ("client_id", json!(event.client_id)),
+            ("project_id", json!(event.project_id)),
+            ("object_id", json!(event.object_id)),
+            ("action", json!(event.action)),
+        ] {
+            if existing[key] != value {
+                return Err(Error::conflict("Source operation identity cannot change"));
+            }
+        }
+        if row.try_get::<time::OffsetDateTime, _>("created_at")? != event.created_at.get() {
+            return Err(Error::conflict("Source operation timestamp cannot change"));
+        }
+        let observed = existing["status"]
+            .as_str()
+            .ok_or_else(|| Error::conflict("Invalid stored source status"))?;
+        match operation_projection_transition(
+            &event.source_service,
+            &event.action,
+            observed,
+            status,
+        ) {
+            ProjectionTransition::Reject => {
+                return Err(Error::conflict("Source operation status cannot regress"));
+            }
+            ProjectionTransition::Ignore => {}
+            ProjectionTransition::Update => {
+                sqlx::query("UPDATE platform.user_operations SET status=$3 WHERE source_service=$1 AND source_operation_id=$2")
+                    .bind(&event.source_service)
+                    .bind(event.source_operation_id.as_uuid())
+                    .bind(status)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
     pub async fn list_user_operations(
         &self,
         actor: &Actor,
@@ -555,6 +621,66 @@ impl Store {
             None
         };
         Ok(Page { items, next_cursor })
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProjectionTransition {
+    Ignore,
+    Update,
+    Reject,
+}
+const RESOURCE_RETRY_ACTIONS: &[&str] = &[
+    "create", "delete", "start", "stop", "update", "manifest", "pi",
+];
+const WORKSPACE_RETRY_ACTIONS: &[&str] = &[
+    "create",
+    "start",
+    "stop",
+    "delete",
+    "upgrade",
+    "manifest",
+    "add_resource",
+    "cancel_task",
+    "resource_action",
+    "pi_create",
+    "pi_resume",
+    "pi_stop",
+    "reclaim_volume",
+];
+fn operation_retry_allowed(source_service: &str, action: &str) -> bool {
+    match source_service {
+        "resource" => RESOURCE_RETRY_ACTIONS.contains(&action),
+        "workspace" => WORKSPACE_RETRY_ACTIONS.contains(&action),
+        _ => false,
+    }
+}
+fn operation_projection_transition(
+    source_service: &str,
+    action: &str,
+    observed: &str,
+    next: &str,
+) -> ProjectionTransition {
+    if observed == next {
+        return ProjectionTransition::Ignore;
+    }
+    match observed {
+        "accepted" if matches!(next, "running" | "succeeded" | "failed" | "cancelled") => {
+            ProjectionTransition::Update
+        }
+        "running" if matches!(next, "succeeded" | "failed" | "cancelled") => {
+            ProjectionTransition::Update
+        }
+        // A late intermediate event can arrive after the terminal failed state.
+        // Acknowledge it so the source can clear its pending flag without
+        // regressing the projection. Only an explicit retry may later finalize.
+        "failed" if matches!(next, "accepted" | "running") => ProjectionTransition::Ignore,
+        "failed"
+            if matches!(next, "succeeded" | "cancelled")
+                && operation_retry_allowed(source_service, action) =>
+        {
+            ProjectionTransition::Update
+        }
+        _ => ProjectionTransition::Reject,
     }
 }
 pub async fn authorize(
@@ -824,6 +950,108 @@ pub(crate) fn validate_client_id(id: &str) -> Result<(), Error> {
         Err(Error::invalid("Invalid OAuth client ID"))
     } else {
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{ProjectionTransition, operation_projection_transition};
+    #[test]
+    fn operation_projection_only_retries_allowed_sources_and_actions() {
+        for (source, action) in [
+            ("resource", "create"),
+            ("resource", "stop"),
+            ("resource", "pi"),
+            ("workspace", "create"),
+            ("workspace", "pi_create"),
+            ("workspace", "reclaim_volume"),
+        ] {
+            assert_eq!(
+                operation_projection_transition(source, action, "failed", "succeeded"),
+                ProjectionTransition::Update,
+                "{source}/{action}"
+            );
+            assert_eq!(
+                operation_projection_transition(source, action, "failed", "cancelled"),
+                ProjectionTransition::Update,
+                "{source}/{action}"
+            );
+        }
+        for (source, action) in [
+            ("resource", "fileWrite"),
+            ("resource", "cancelOperation"),
+            ("workspace", "publish_template"),
+            ("workspace", "unknown"),
+            ("experiment", "experimentCreateAssignment"),
+            ("sandbox", "deleteSandbox"),
+            ("supervisor", "deleteProject"),
+        ] {
+            assert_eq!(
+                operation_projection_transition(source, action, "failed", "succeeded"),
+                ProjectionTransition::Reject,
+                "{source}/{action}"
+            );
+            assert_eq!(
+                operation_projection_transition(source, action, "failed", "cancelled"),
+                ProjectionTransition::Reject,
+                "{source}/{action}"
+            );
+        }
+    }
+    #[test]
+    fn stale_intermediates_are_ignored_and_terminal_states_cannot_regress() {
+        for source in ["resource", "workspace", "experiment", "sandbox"] {
+            for next in ["accepted", "running"] {
+                assert_eq!(
+                    operation_projection_transition(source, "create", "failed", next),
+                    ProjectionTransition::Ignore,
+                    "{source} failed -> {next}"
+                );
+            }
+        }
+        for (observed, next) in [
+            ("accepted", "running"),
+            ("accepted", "succeeded"),
+            ("accepted", "failed"),
+            ("accepted", "cancelled"),
+            ("running", "succeeded"),
+            ("running", "failed"),
+            ("running", "cancelled"),
+        ] {
+            assert_eq!(
+                operation_projection_transition("resource", "stop", observed, next),
+                ProjectionTransition::Update,
+                "{observed} -> {next}"
+            );
+        }
+        for (observed, next) in [
+            ("accepted", "accepted"),
+            ("running", "running"),
+            ("failed", "failed"),
+            ("succeeded", "succeeded"),
+            ("cancelled", "cancelled"),
+        ] {
+            assert_eq!(
+                operation_projection_transition("resource", "stop", observed, next),
+                ProjectionTransition::Ignore,
+                "{observed} -> {next}"
+            );
+        }
+        for (source, action, observed, next) in [
+            ("resource", "stop", "running", "accepted"),
+            ("resource", "stop", "succeeded", "failed"),
+            ("resource", "stop", "succeeded", "running"),
+            ("workspace", "create", "succeeded", "accepted"),
+            ("workspace", "create", "succeeded", "cancelled"),
+            ("workspace", "create", "cancelled", "succeeded"),
+            ("workspace", "create", "cancelled", "failed"),
+            ("experiment", "experimentCreateAssignment", "failed", "succeeded"),
+        ] {
+            assert_eq!(
+                operation_projection_transition(source, action, observed, next),
+                ProjectionTransition::Reject,
+                "{source}/{action} {observed} -> {next}"
+            );
+        }
     }
 }
 pub(crate) fn validate_consumer(settings: &ConsumerSettings) -> Result<(), Error> {

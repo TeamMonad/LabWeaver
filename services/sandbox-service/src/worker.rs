@@ -590,38 +590,61 @@ impl Worker {
         )
         .fetch_all(&self.store.pool)
         .await?;
+        let mut first_error = None;
         for row in rows {
             let id: Uuid = row.try_get("operation_id")?;
             let status: String = row.try_get("status")?;
-            let event = json!({
-                "sourceService": "sandbox",
-                "sourceOperationId": id,
-                "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
-                "actor": row.try_get::<String, _>("actor")?,
-                "actorIssuer": row.try_get::<String, _>("actor_issuer")?,
-                "clientId": row.try_get::<String, _>("client_id")?,
-                "objectId": row.try_get::<Uuid, _>("object_id")?,
-                "action": row.try_get::<String, _>("action")?,
-                "status": &status,
-                "createdAt": crate::store::timestamp(row.try_get("created_at")?)?,
-            });
-            let headers = self.supervisor.worker_headers(id).await?;
-            self.supervisor
-                .json(
-                    http::Method::POST,
-                    "/internal/v1/user-operations",
-                    headers,
-                    Some(&event),
-                )
-                .await?;
-            sqlx::query(
-                "UPDATE sandbox.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2",
-            )
-            .bind(id)
-            .bind(&status)
-            .execute(&self.store.pool)
-            .await?;
+            match self.project_operation(&row, id, &status).await {
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        event = "sandbox.operation_projection.failed",
+                        operation_id = %id,
+                        status = %status,
+                        diagnostic_code = %error.code,
+                        http_status = error.status.as_u16(),
+                        sync_pending = true,
+                    );
+                    first_error.get_or_insert(error);
+                }
+            }
         }
+        first_error.map_or(Ok(()), Err)
+    }
+    async fn project_operation(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        id: Uuid,
+        status: &str,
+    ) -> Result<(), Error> {
+        let event = json!({
+            "sourceService": "sandbox",
+            "sourceOperationId": id,
+            "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
+            "actor": row.try_get::<String, _>("actor")?,
+            "actorIssuer": row.try_get::<String, _>("actor_issuer")?,
+            "clientId": row.try_get::<String, _>("client_id")?,
+            "objectId": row.try_get::<Uuid, _>("object_id")?,
+            "action": row.try_get::<String, _>("action")?,
+            "status": status,
+            "createdAt": crate::store::timestamp(row.try_get("created_at")?)?,
+        });
+        let headers = self.supervisor.worker_headers(id).await?;
+        self.supervisor
+            .json(
+                http::Method::POST,
+                "/internal/v1/user-operations",
+                headers,
+                Some(&event),
+            )
+            .await?;
+        sqlx::query(
+            "UPDATE sandbox.operations SET sync_pending=false WHERE operation_id=$1 AND status=$2",
+        )
+        .bind(id)
+        .bind(status)
+        .execute(&self.store.pool)
+        .await?;
         Ok(())
     }
 }

@@ -85,6 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         secrets,
         backup,
         prometheus: config.prometheus_base.clone(),
+        operation_projection_cursor: Default::default(),
     };
     resource_service::keys::bind_cluster(worker.kube.clone(), worker.stage);
     let public_base = url::Url::parse(&config.access_base_url)?;
