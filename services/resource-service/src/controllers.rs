@@ -290,11 +290,26 @@ fn status_of(kind: &str, object: &DynamicObject) -> ObservedStatus {
             }
             _ => ObservedStatus::Pending,
         },
-        "PersistentVolumeClaim" => match data["status"]["phase"].as_str() {
-            Some("Bound") => ObservedStatus::Ready,
-            Some("Lost") => ObservedStatus::Failed,
-            _ => ObservedStatus::Pending,
-        },
+        "PersistentVolumeClaim" => {
+            let phase = data["status"]["phase"].as_str();
+            let deleting = object.metadata.deletion_timestamp.is_some();
+            match phase {
+                Some("Bound") if !deleting => ObservedStatus::Ready,
+                Some("Lost") => ObservedStatus::Failed,
+                // Managed local claims use WaitForFirstConsumer storage; the first
+                // mounting consumer places them, so waiting for Bound would deadlock.
+                None | Some("Pending")
+                    if !deleting
+                        && object
+                            .labels()
+                            .get("labweaver.io/volume-backing")
+                            .is_some_and(|backing| backing == "local") =>
+                {
+                    ObservedStatus::Ready
+                }
+                _ => ObservedStatus::Pending,
+            }
+        }
         "Service" => ObservedStatus::Ready,
         "Subnet"
             if data["status"]["conditions"]
@@ -589,5 +604,122 @@ async fn run_kind(
         }
         let delay = cache.backoff.failure_delay();
         tokio::select! {_=stop.changed()=>return,()=tokio::time::sleep(delay)=>{}}
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pvc(backing: Option<&str>, phase: Option<&str>, deleting: bool) -> DynamicObject {
+        let mut labels = json!({
+            "labweaver.io/stage": "dev",
+            "labweaver.io/resource-id": "00000000-0000-0000-0000-000000000001"
+        });
+        if let Some(backing) = backing {
+            labels["labweaver.io/volume-backing"] = json!(backing);
+        }
+        let mut metadata = json!({
+            "name": "r-test",
+            "namespace": "lw-dev-p",
+            "uid": "pvc-1",
+            "resourceVersion": "7",
+            "labels": labels
+        });
+        if deleting {
+            metadata["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
+        }
+        let mut status = json!({});
+        if let Some(phase) = phase {
+            status["phase"] = json!(phase);
+        }
+        serde_json::from_value(json!({
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": metadata,
+            "status": status
+        }))
+        .expect("pvc fixture")
+    }
+
+    #[test]
+    fn local_claim_is_ready_while_waiting_for_first_consumer() {
+        let pending = pvc(Some("local"), Some("Pending"), false);
+        assert_eq!(
+            status_of("PersistentVolumeClaim", &pending),
+            ObservedStatus::Ready
+        );
+        let created = pvc(Some("local"), None, false);
+        assert_eq!(
+            status_of("PersistentVolumeClaim", &created),
+            ObservedStatus::Ready
+        );
+        let update = projection(
+            Uuid::nil(),
+            "v1",
+            "PersistentVolumeClaim",
+            &pending,
+            false,
+        )
+        .unwrap();
+        assert_eq!(update.status, ObservedStatus::Ready);
+    }
+
+    #[test]
+    fn unbound_network_and_unmanaged_claims_stay_pending() {
+        for object in [
+            pvc(Some("network"), Some("Pending"), false),
+            pvc(Some("network"), None, false),
+            pvc(None, Some("Pending"), false),
+        ] {
+            assert_eq!(
+                status_of("PersistentVolumeClaim", &object),
+                ObservedStatus::Pending
+            );
+        }
+        assert_eq!(
+            status_of(
+                "PersistentVolumeClaim",
+                &pvc(Some("network"), Some("Bound"), false)
+            ),
+            ObservedStatus::Ready
+        );
+    }
+
+    #[test]
+    fn local_claim_lost_unknown_or_deleting_is_never_ready() {
+        assert_eq!(
+            status_of(
+                "PersistentVolumeClaim",
+                &pvc(Some("local"), Some("Lost"), false)
+            ),
+            ObservedStatus::Failed
+        );
+        for phase in [Some("Unknown"), Some("Pending"), None] {
+            assert_eq!(
+                status_of(
+                    "PersistentVolumeClaim",
+                    &pvc(Some("local"), phase, true)
+                ),
+                ObservedStatus::Pending,
+                "{phase:?}"
+            );
+        }
+        assert_eq!(
+            status_of(
+                "PersistentVolumeClaim",
+                &pvc(Some("local"), Some("Bound"), true)
+            ),
+            ObservedStatus::Pending
+        );
+        let deleted = projection(
+            Uuid::nil(),
+            "v1",
+            "PersistentVolumeClaim",
+            &pvc(Some("local"), Some("Pending"), false),
+            true,
+        )
+        .unwrap();
+        assert_eq!(deleted.status, ObservedStatus::Deleted);
     }
 }
