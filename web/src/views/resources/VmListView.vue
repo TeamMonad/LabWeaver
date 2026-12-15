@@ -16,10 +16,11 @@
           <span class="field-label">镜像（VM 磁盘）</span>
           <AppSelect v-model="form.imageId" aria-label="VM 磁盘镜像" aria-describedby="vm-access-hint" data-testid="vm-image">
             <option value="" disabled>选择镜像</option>
-            <option v-for="image in images" :key="image.imageId" :value="image.imageId" :disabled="lxcVmDisk(image)">{{ image.name }}{{ image.sizeBytes ? `（${formatBytes(image.sizeBytes)}）` : '' }}{{ lxcVmDisk(image) ? `（不可用：${LXC_VM_DISK_REASON}）` : '' }}</option>
+            <option v-for="option in imageOptions" :key="option.image.imageId" :value="option.image.imageId" :disabled="option.reason !== null">{{ option.image.name }}{{ option.image.sizeBytes ? `（${formatBytes(option.image.sizeBytes)}）` : '' }}{{ option.reason ? `（不可用：${option.reason}）` : '' }}</option>
           </AppSelect>
           <span v-if="images.length === 0 && !optionsDiagnostic" class="hint">还没有可用的 VM 磁盘镜像，请联系平台管理员导入。</span>
           <span v-else-if="images.some(lxcVmDisk)" class="hint" data-testid="vm-image-lxc-hint">标注“不可用”的镜像来自 lxc-images：{{ LXC_VM_DISK_REASON }}。</span>
+          <span v-if="images.some(courseVmDisk)" class="hint" data-testid="vm-image-course-hint">标注“不可用”的课程路由实验磁盘：{{ COURSE_VM_DISK_REASON }}。</span>
           <span v-if="errors.imageId" class="field-error" data-testid="vm-error-imageId">{{ errors.imageId }}</span>
         </label>
         <fieldset class="field ssh-settings">
@@ -158,7 +159,7 @@ import { MODE_LABEL } from '@/utils/egress'
 import { formatBytes, formatTimestamp, idempotencyKey, shortId } from '@/utils/format'
 import { canMutate, isOrgAdmin } from '@/utils/projectAccess'
 import type { StatusSnapshot } from '@/utils/statusUrl'
-import { emptyVmForm, imageSshAccess, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
+import { courseVmDisk, COURSE_VM_DISK_REASON, emptyVmForm, imageSshAccess, lxcVmDisk, LXC_VM_DISK_REASON, passthroughGroups, validateVmForm, vmCreateBody, vmDiskReason, vmGpuLabel, vmProblemField, vmSpecOf, vmStateLabel, vmWaitingForQuota, type VmErrors, type VmForm } from '@/utils/vms'
 import { attachableSubnets, subnetOf } from '@/utils/networks'
 const router = useRouter()
 const projects = useProjects()
@@ -171,9 +172,11 @@ const submitting = ref(false)
 const submitDiagnostic = ref<DiagnosticViewModel | null>(null)
 const creating = ref<string | null>(null)
 const images = ref<Image[]>([])
+const imageOptions = computed(() => images.value.map((image) => ({ image, reason: vmDiskReason(image) })))
+const selectedImage = computed(() => images.value.find((item) => item.imageId === form.value.imageId) ?? null)
 const access = computed(() => {
-  const image = images.value.find((item) => item.imageId === form.value.imageId)
-  return image && !lxcVmDisk(image) ? imageSshAccess(image) : null
+  const image = selectedImage.value
+  return image && !vmDiskReason(image) ? imageSshAccess(image) : null
 })
 const keys = shallowRef<AsyncState<SshKey[]>>({ kind: 'idle' })
 const selectedKeys = ref<string[]>([])
@@ -254,6 +257,13 @@ async function submit() {
   submitDiagnostic.value = null
   const project = projectId.value
   const cluster = clusterId.value
+  // A disk that became unusable after it was picked (or a stale selection) must not
+  // reach the API: the server refuses it and the form would only show a raw failure.
+  const unusable = selectedImage.value ? vmDiskReason(selectedImage.value) : null
+  if (unusable) {
+    errors.value = { imageId: `该磁盘不可用于创建 VM：${unusable}。` }
+    return
+  }
   const result = validateVmForm(form.value)
   if ('errors' in result) {
     errors.value = result.errors

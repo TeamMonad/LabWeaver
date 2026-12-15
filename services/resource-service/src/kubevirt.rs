@@ -336,13 +336,14 @@ impl VmPlan {
         self.validate()?;
         let context = &self.context;
         let name = context.name();
-        let mut system_disk = json!({"bus":self.spec.disk_bus});
+        let mut system_disk =
+            json!({"name":"system","disk":{"bus":self.spec.disk_bus},"bootOrder":1});
         if self.bindings.storage_class == "lw-nfs-data" {
             // Default QEMU threaded I/O exhausts the pod PID limit on NFS load.
             system_disk["io"] = json!("native");
         }
         let mut disks = vec![
-            json!({"name":"system","disk":system_disk,"bootOrder":1}),
+            system_disk,
             json!({"name":"cloudinit","disk":{"bus":self.spec.disk_bus}}),
         ];
         let mut volumes =
@@ -489,28 +490,21 @@ fn cloud_init(plan: &VmPlan) -> Result<String, CoreError> {
         config["ssh_authorized_keys"] = json!(plan.spec.initialization.ssh_authorized_keys);
     }
     if !plan.spec.shared_directories.is_empty() {
-        let mut mounts = Vec::new();
-        let mut runcmd = Vec::new();
-        for (index, shared) in plan.spec.shared_directories.iter().enumerate() {
-            mounts.push(json!([
+        // cloud-init's built-in mounts module creates each mount point,
+        // writes /etc/fstab with nofail and mounts the virtiofs tag once.
+        // Repeating mount in runcmd fails with "already mounted" and leaves
+        // cloud-init in error state.
+        let mounts: Vec<_> = plan.spec.shared_directories.iter().enumerate()
+            .map(|(index, shared)| json!([
                 share_name(index),
                 shared.mount_path,
                 "virtiofs",
                 "defaults,nofail",
                 "0",
                 "0"
-            ]));
-            runcmd.push(json!(["mkdir", "-p", shared.mount_path]));
-            runcmd.push(json!([
-                "mount",
-                "-t",
-                "virtiofs",
-                share_name(index),
-                shared.mount_path
-            ]));
-        }
+            ]))
+            .collect();
         config["mounts"] = json!(mounts);
-        config["runcmd"] = json!(runcmd);
     }
     Ok(format!(
         "#cloud-config\n{}",

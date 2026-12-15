@@ -38,6 +38,8 @@ async fn encrypted_session_absolute_lifetime_idle_bound_and_revocation() -> Test
             issuer:"https://issuer.example",subject:"opaque-subject",client:"browser",sid:Some("provider-session"),ttl:60,idle:120,
             secrets:store::Secrets {tokens:BrowserTokens {access_token:access.clone(),refresh_token:Some(refresh.clone())},csrf:csrf.clone(),logout_hint:store::random()?},
         }).await?;
+        let initial=sqlx::query("SELECT idle_expires_at<=expires_at AS bounded FROM access.browser_sessions WHERE session_sha256=$1").bind(store::digest(&cookie)).fetch_one(&pool).await?;
+        assert!(initial.get::<bool,_>("bounded"));
         let session=store::load_session(&pool,&keys,&cookie,120).await?;
         let row=sqlx::query("SELECT encrypted_tokens,csrf_sha256,session_sha256,idle_expires_at<=expires_at AS bounded FROM access.browser_sessions WHERE id=$1").bind(session.id).fetch_one(&pool).await?;
         let ciphertext:Vec<u8>=row.get("encrypted_tokens");

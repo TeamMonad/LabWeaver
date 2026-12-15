@@ -921,11 +921,14 @@ elif args.action == 'runtimeclass':
         raise ValueError('existing V100 hostDevice configuration differs from the authorized mapping')
     if existing is None:
         permitted.append(entry)
-    # VM passthrough renders spec.domain.devices.hostDevices, which KubeVirt's admission
-    # webhook rejects unless the HostDevices feature gate is on.
-    gates = current['spec']['configuration'].setdefault('developerConfiguration', {}).setdefault('featureGates', [])
-    if 'HostDevices' not in gates:
-        gates.append('HostDevices')
+    # KubeVirt 1.8 requires explicit gates for PCI passthrough and PVC-backed shared directories.
+    developer = current['spec']['configuration'].setdefault('developerConfiguration', {})
+    gates = developer.setdefault('featureGates', [])
+    for gate in ('HostDevices', 'EnableVirtioFsStorageVolumes'):
+        if gate in developer.get('disabledFeatureGates', []):
+            raise ValueError(f'required KubeVirt feature gate is explicitly disabled: {gate}')
+        if gate not in gates:
+            gates.append(gate)
     apply({'apiVersion': current['apiVersion'], 'kind': current['kind'], 'metadata': {'name': current['metadata']['name'], 'namespace': current['metadata']['namespace']}, 'spec': current['spec']})
     from cluster_platform import runtimeclasses, node_labels
     runtimeclasses(apply)
@@ -1816,6 +1819,8 @@ elif args.action == 'service-configs':
     services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
     directory_client()
     stage_authorization()
+    from cluster_platform import virtiofs_admission
+    virtiofs_admission(apply, get, STAGE, SITE.local_node['name'])
     # Apply/promote can precede the next VPN reconciliation. Preserve and
     # verify the effective legacy key *before* SSA replaces any startup copy.
     headscale = headscale_authority()

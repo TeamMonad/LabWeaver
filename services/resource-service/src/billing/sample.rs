@@ -310,6 +310,25 @@ mod tests {
     }
 
     #[test]
+    fn local_managed_pvc_is_billed_only_when_bound() {
+        let pending: DynamicObject = serde_json::from_value(json!({
+            "metadata":{"uid":"pvc-local","labels":{"labweaver.io/volume-backing":"local"}},
+            "spec":{"resources":{"requests":{"storage":"5Gi"}}},
+            "status":{"phase":"Pending"}
+        })).unwrap();
+        assert!(
+            Sample::capture("PersistentVolumeClaim", &pending, false)
+                .unwrap()
+                .runs
+                .is_empty()
+        );
+        let mut bound = pending.clone();
+        bound.data["status"]["phase"] = json!("Bound");
+        let volume = Sample::capture("PersistentVolumeClaim", &bound, false).unwrap();
+        assert_eq!(volume.runs[0].allocation[0].allocated, "5.000000");
+    }
+
+    #[test]
     fn admission_sees_actual_profile_and_evaluation_request_shapes() {
         let container = crate::billing::meters_for("container", &json!({
             "profile":{"cpu":"1500m","memory":"1536Mi","diskGiB":5}

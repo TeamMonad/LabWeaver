@@ -739,9 +739,10 @@ pub async fn container_annotations(
         &all,
         true,
     );
-    if worker.platform.access.is_some() {
-        an::ensure_access(worker, plan.owner.project_id).await?;
-        an::add_access_network(&mut annotations, plan.stage, plan.owner.project_id);
+    if let Some((route_subnet, gateway)) =
+        an::ensure_access(worker, plan.owner.project_id, plan.resource_id).await?
+    {
+        an::add_access_network(&mut annotations, plan.stage, plan.owner.project_id, &route_subnet, gateway);
     }
     Ok(Some(annotations))
 }
@@ -750,23 +751,10 @@ pub async fn apply_vm_access(
     id: Uuid,
     plan: &mut crate::kubevirt::VmPlan,
 ) -> Result<(), Error> {
-    let Some(access) = &worker.platform.access else {
-        return Ok(());
-    };
     let project_id = plan.context.owner.project_id;
-    let Some(cidr) = sqlx::query_scalar::<_, String>(
-        "SELECT s.cidr::text FROM resource.access_addresses a \
-         JOIN resource.access_subnets s USING (project_id) \
-         WHERE a.resource_id=$1 AND a.project_id=$2",
-    )
-    .bind(id)
-    .bind(project_id)
-    .fetch_optional(&worker.store.pool)
-    .await?
-    else {
+    let Some((route_subnet, gateway)) = an::ensure_access(worker, project_id, id).await? else {
         return Ok(());
     };
-    an::ensure_access(worker, project_id).await?;
     // KubeVirt generates the Multus selection (including MAC and interface
     // name) from spec.networks. Don't also request a second, anonymous NIC.
     let subnet = an::access_subnet_name(plan.context.stage, project_id);
@@ -777,8 +765,8 @@ pub async fn apply_vm_access(
     );
     plan.bindings.access = Some(crate::kubevirt::VmAccess {
         network_name: format!("{namespace}/{subnet}"),
-        route_subnet: an::access_route_subnet(&access.network)?,
-        gateway: an::first_usable(&cidr)?,
+        route_subnet,
+        gateway,
     });
     Ok(())
 }
@@ -1016,6 +1004,29 @@ mod guest_access {
         let dhcp = spec["dhcpV4Options"].as_str().unwrap();
         assert!(dhcp.contains("classless_static_route={172.16.192.0/27,172.16.192.65}"));
         assert!(!dhcp.contains("router="));
+        Ok(())
+    }
+
+    #[test]
+    fn container_return_route_is_scoped_to_the_access_nic() -> Result<(), CoreError> {
+        let project = Uuid::from_u128(5);
+        let mut annotations = BTreeMap::from([(
+            "k8s.v1.cni.cncf.io/networks".into(),
+            r#"[{"name":"lab","interface":"lan1"}]"#.into(),
+        )]);
+        let route = an::access_route_subnet("172.16.192.0/18")?;
+        let gateway = an::first_usable("172.16.192.64/27")?;
+        for _ in 0..2 {
+            an::add_access_network(&mut annotations, Stage::Dev, project, &route, gateway);
+        }
+        let name = an::access_subnet_name(Stage::Dev, project);
+        let ns = network::namespace_name(Stage::Dev, project);
+        let key = format!("{name}.{ns}.ovn.kubernetes.io/routes");
+        assert_eq!(serde_json::from_str::<Value>(&annotations[&key])?,
+            json!([{"dst":"172.16.192.0/27","gw":"172.16.192.65"}]));
+        assert_eq!(serde_json::from_str::<Value>(&annotations["k8s.v1.cni.cncf.io/networks"])?,
+            json!([{"name":"lab","interface":"lan1"},{"name":name,"namespace":ns}]));
+        assert!(!annotations.contains_key("ovn.kubernetes.io/routes"));
         Ok(())
     }
 

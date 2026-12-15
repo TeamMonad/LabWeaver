@@ -6,7 +6,7 @@ import type { NodeGroup, Resource } from '@labweaver/client-sdk'
 import VmListView from '@/views/resources/VmListView.vue'
 import VmDetailView from '@/views/resources/VmDetailView.vue'
 import VmsAdminView from '@/views/supervisor/VmsAdminView.vue'
-import { passthroughGroups, validateVmForm, emptyVmForm, vmCapacitySummary, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
+import { COURSE_VM_DISK_REASON, passthroughGroups, validateVmForm, emptyVmForm, vmCapacitySummary, vmDiskReason, vmProblemField, vmQuotaSummary, vmStateLabel, type VmForm } from '@/utils/vms'
 
 const sdk = vi.hoisted(() => ({
   listResources: vi.fn(),
@@ -50,6 +50,7 @@ const CLUSTER = '0198f3a4-0000-7000-8000-0000000000c9'
 const IMAGE = '0198f3a4-0000-7000-8000-0000000000e9'
 const LXC_IMAGE = '0198f3a4-0000-7000-8000-0000000000ea'
 const AGENT_IMAGE = '0198f3a4-0000-7000-8000-0000000000eb'
+const COURSE_IMAGE = '0198f3a4-0000-7000-8000-0000000000ec'
 const VM_ID = '0198f3a4-0000-7000-8000-0000000000d7'
 const OP = '0198f3a4-0000-7000-8000-0000000000aa'
 
@@ -85,6 +86,7 @@ function mockOptions(nodeGroups: NodeGroup[] = groups) {
     { imageId: IMAGE, name: 'Ubuntu 24.04 cloud', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2', sha256: 'a'.repeat(64), sizeBytes: 3 << 30 } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 3 << 30 },
     { imageId: LXC_IMAGE, name: 'ubuntu noble lxc', kind: 'vm_disk', status: 'ready', source: { lxc: { product: 'ubuntu:noble:amd64:cloud' } }, references: 0, revision: 1, createdAt: '2026-11-13T00:00:00.000Z', sizeBytes: 1 << 30 },
     { imageId: AGENT_IMAGE, name: 'Managed guest', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2' } }, vmCapabilities: { defaultUser: 'cloud-user', guestAgent: true } },
+    { imageId: COURSE_IMAGE, name: 'Routing lab disk', kind: 'vm_disk', status: 'ready', source: { upload: { format: 'qcow2' } }, vmCapabilities: { defaultUser: 'lw-student', guestAgent: false } },
   ] }, error: undefined })
   sdk.listNodeGroups.mockResolvedValue({ data: { items: nodeGroups }, error: undefined })
   sdk.listEgressPolicySummaries.mockResolvedValue({ data: { items: [{ name: 'public-web', mode: 'public', description: '' }] }, error: undefined })
@@ -142,6 +144,19 @@ describe('vm helpers', () => {
     for (const summary of summaries) expect(summary).not.toMatch(/requests\.|exceeded|virt-launcher/)
   })
 
+  it('reserves the course routing login exactly and keeps every other disk usable', () => {
+    const disk = { kind: 'vm_disk' as const, source: { upload: { format: 'qcow2' as const, sha256: 'a'.repeat(64), sizeBytes: 4096 } } }
+    expect(vmDiskReason(disk)).toBeNull()
+    expect(vmDiskReason({ ...disk, vmCapabilities: { defaultUser: 'cloud-user', guestAgent: true } })).toBeNull()
+    for (const defaultUser of ['lw-student2', 'LW-Student', 'student']) {
+      expect(vmDiskReason({ ...disk, vmCapabilities: { defaultUser, guestAgent: false } })).toBeNull()
+    }
+    // The backend refuses the reserved login for an ordinary VM whether or not a guest agent is declared.
+    for (const guestAgent of [false, true]) {
+      expect(vmDiskReason({ ...disk, vmCapabilities: { defaultUser: 'lw-student', guestAgent } })).toBe(COURSE_VM_DISK_REASON)
+    }
+  })
+
   it('maps the lxc VM disk rejection to the image field in Chinese', () => {
     const target = vmProblemField('capability_unavailable', 'LXC VM images ship no SSH server and need UEFI; import the official Ubuntu cloud image instead')
     expect(target?.field).toBe('imageId')
@@ -193,6 +208,43 @@ describe('VmListView', () => {
     expect((images.get(`option[value="${LXC_IMAGE}"]`).element as HTMLOptionElement).disabled).toBe(true)
     expect((images.get(`option[value="${IMAGE}"]`).element as HTMLOptionElement).disabled).toBe(false)
     expect(wrapper.find('[data-testid="vm-image-lxc-hint"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('never offers the course routing disk to an ordinary VM yet still creates one from a usable disk', async () => {
+    mockOptions()
+    sdk.createResource.mockResolvedValue({ error: problem(403, 'forbidden', 'forbidden') })
+    const wrapper = mount(VmListView, { attachTo: document.body })
+    await flushPromises()
+    const select = wrapper.get('[data-testid="vm-image"]')
+    const option = (id: string) => select.get(`option[value="${id}"]`).element as HTMLOptionElement
+    expect(option(COURSE_IMAGE).disabled).toBe(true)
+    expect(option(COURSE_IMAGE).textContent).toContain(COURSE_VM_DISK_REASON)
+    expect(option(IMAGE).disabled).toBe(false)
+    expect(option(AGENT_IMAGE).disabled).toBe(false)
+    expect(option(LXC_IMAGE).disabled).toBe(true)
+    expect(wrapper.get('[data-testid="vm-image-course-hint"]').text()).toContain(COURSE_VM_DISK_REASON)
+    expect(wrapper.find('[data-testid="vm-image-lxc-hint"]').exists()).toBe(true)
+
+    const view = wrapper.vm as unknown as { form: VmForm }
+    expect(view.form.imageId).toBe('')
+    expect((select.element as HTMLSelectElement).value).toBe('')
+
+    // A stale or programmatic selection of the reserved disk must not reach the API.
+    view.form.imageId = COURSE_IMAGE
+    view.form.egressPolicy = 'public-web'
+    await wrapper.get('[data-testid="vm-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.createResource).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="vm-error-imageId"]').text()).toContain(COURSE_VM_DISK_REASON)
+
+    // A usable disk still creates a VM while the reserved one stays listed.
+    view.form.imageId = IMAGE
+    await wrapper.get('[data-testid="vm-submit"]').trigger('click')
+    await flushPromises()
+    expect(sdk.createResource).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.objectContaining({ spec: expect.objectContaining({ imageId: IMAGE }) }),
+    }))
     wrapper.unmount()
   })
 

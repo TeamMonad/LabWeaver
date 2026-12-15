@@ -593,6 +593,49 @@ mod guest_access {
     }
 
     #[test]
+    fn shared_directories_use_only_cloud_init_mounts_with_nofail_fstab_entries() -> Result<(), Error> {
+        let mut vm = plan(None, initialization(BTreeSet::new(), &[], false)?);
+        let cloud = seed(&vm, "userdata");
+        assert!(cloud.get("mounts").is_none());
+        assert!(cloud.get("runcmd").is_none());
+        assert!(cloud.get("bootcmd").is_some());
+
+        let first = Uuid::from_u128(7);
+        let second = Uuid::from_u128(8);
+        vm.spec.shared_directories = vec![
+            SharedDirectory { resource_id: first, mount_path: "/workspace".into() },
+        ];
+        vm.bindings.claims.insert(first, "share-a".into());
+        let cloud = seed(&vm, "userdata");
+        assert!(cloud.get("runcmd").is_none());
+        assert_eq!(cloud["mounts"], json!([
+            ["share-0", "/workspace", "virtiofs", "defaults,nofail", "0", "0"]
+        ]));
+
+        vm.spec.shared_directories.push(SharedDirectory {
+            resource_id: second,
+            mount_path: "/srv/course:2026#数据".into(),
+        });
+        vm.bindings.claims.insert(second, "share-b".into());
+        let cloud = seed(&vm, "userdata");
+        assert!(cloud.get("runcmd").is_none());
+        assert_eq!(cloud["mounts"], json!([
+            ["share-0", "/workspace", "virtiofs", "defaults,nofail", "0", "0"],
+            ["share-1", "/srv/course:2026#数据", "virtiofs", "defaults,nofail", "0", "0"]
+        ]));
+        let rendered = format!("#cloud-config\n{}", serde_yaml::to_string(&cloud).unwrap());
+        let reparsed: Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(reparsed["mounts"][1][1], "/srv/course:2026#数据");
+        assert!(reparsed.get("runcmd").is_none());
+
+        vm.spec.shared_directories[1].mount_path = "/srv/with space".into();
+        assert!(vm.render_cloud_init().is_err());
+        vm.spec.shared_directories[1].mount_path = "/workspace".into();
+        assert!(vm.render_cloud_init().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn nfs_system_disk_uses_native_io_without_touching_other_disks() -> Result<(), Error> {
         for storage_class in ["network", "lw-nfs-data"] {
             let mut vm = plan(None, initialization(BTreeSet::new(), &[], false)?);
@@ -610,17 +653,15 @@ mod guest_access {
                 .unwrap();
             assert_eq!(disks[0]["name"], "system");
             assert_eq!(disks[0]["bootOrder"], 1);
-            if storage_class == "lw-nfs-data" {
-                assert_eq!(disks[0]["disk"]["io"], "native");
-            } else {
-                assert!(disks[0]["disk"].get("io").is_none());
-            }
             assert_eq!(disks[1]["name"], "cloudinit");
             assert_eq!(disks[2]["name"], "data");
             for disk in disks {
-                assert!(disk["disk"].get("cache").is_none());
-                if disk["name"] != "system" || storage_class != "lw-nfs-data" {
-                    assert!(disk["disk"].get("io").is_none());
+                assert_eq!(disk["disk"], json!({"bus":vm.spec.disk_bus}));
+                assert!(disk.get("cache").is_none());
+                if disk["name"] == "system" && storage_class == "lw-nfs-data" {
+                    assert_eq!(disk["io"], "native");
+                } else {
+                    assert!(disk.get("io").is_none());
                 }
             }
             assert!(disks[1].get("bootOrder").is_none());
