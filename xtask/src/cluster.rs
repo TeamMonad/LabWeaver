@@ -202,6 +202,31 @@ fn runtime_image(
     let file = if component == "grader-reference" { "Dockerfile" } else { "Containerfile" };
     Ok(Some((format!("runtime-images/{component}/{file}"), args)))
 }
+#[cfg(test)]
+fn test_images(registry: &str, omit: &[&str]) -> BTreeMap<String, String> {
+    COMPONENTS
+        .iter()
+        .copied()
+        .chain([PYTORCH])
+        .filter(|name| !omit.contains(name))
+        .map(|name| {
+            (
+                name.to_owned(),
+                format!("{registry}/labweaver/{name}@sha256:{}", "a".repeat(64)),
+            )
+        })
+        .collect()
+}
+#[cfg(test)]
+fn test_manifest(stage: Stage, omit: &[&str]) -> DigestManifest {
+    DigestManifest {
+        schema_version: 1,
+        stage,
+        source_commit: "a".repeat(40),
+        fast_dev: false,
+        images: test_images("registry.example.org", omit),
+    }
+}
 #[test]
 fn pytorch_requires_opt_in_and_an_existing_ubuntu_digest() {
     let requested = [PYTORCH.to_owned()];
@@ -212,12 +237,8 @@ fn pytorch_requires_opt_in_and_an_existing_ubuntu_digest() {
     assert!(build(Features::Sandbox, &requested).is_err());
     assert_eq!(build(Features::Full, &requested).unwrap(), (vec![PYTORCH], true));
     let registry = "registry.example.org";
-    let mut images = BTreeMap::new();
-    assert!(runtime_image(PYTORCH, &serde_yaml::Value::Null, &images).is_err());
-    for name in COMPONENTS.iter().copied().chain([PYTORCH]) {
-        let reference = format!("{registry}/labweaver/{name}@sha256:{}", "a".repeat(64));
-        images.insert(name.to_owned(), reference);
-    }
+    assert!(runtime_image(PYTORCH, &serde_yaml::Value::Null, &BTreeMap::new()).is_err());
+    let images = test_images(registry, &[]);
     let (_, args) = runtime_image(PYTORCH, &serde_yaml::Value::Null, &images).unwrap().unwrap();
     assert_eq!(args, [("UBUNTU_BASE", images["ubuntu-24.04"].clone())]);
     let manifest = DigestManifest {
@@ -229,6 +250,34 @@ fn pytorch_requires_opt_in_and_an_existing_ubuntu_digest() {
     };
     let promoted = manifest.promoted(Stage::Dev, Stage::Test, registry).unwrap();
     assert_eq!(promoted.images[PYTORCH], manifest.images[PYTORCH]);
+}
+#[test]
+fn promotion_requires_both_test_runners() {
+    let registry = "registry.example.org";
+    for (from, to) in [
+        (Stage::Dev, Stage::Test),
+        (Stage::Test, Stage::Prod),
+    ] {
+        let source = test_manifest(from, &[]);
+        let promoted = source.promoted(from, to, registry).unwrap();
+        assert_eq!(promoted.stage, to);
+        assert_eq!(promoted.images, source.images);
+        for missing in ["test-runner", "web-test-runner"] {
+            let incomplete = test_manifest(from, &[missing]);
+            assert!(incomplete.validate(registry).is_ok());
+            let error = incomplete
+                .promoted(from, to, registry)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("cannot promote without both test-runner and web-test-runner"),
+                "{error}"
+            );
+        }
+    }
+    let no_runners = test_manifest(Stage::Dev, &["test-runner", "web-test-runner"]);
+    assert!(no_runners.validate(registry).is_ok());
+    assert!(no_runners.promoted(Stage::Dev, Stage::Test, registry).is_err());
 }
 
 #[cfg(test)]
@@ -447,6 +496,14 @@ impl DigestManifest {
         {
             return Err(invalid(
                 "promotion only permits dev -> test or test -> prod, with matching source stage",
+            ));
+        }
+        if !["test-runner", "web-test-runner"]
+            .iter()
+            .all(|component| self.images.contains_key(*component))
+        {
+            return Err(invalid(
+                "cannot promote without both test-runner and web-test-runner",
             ));
         }
         let mut promoted = self.clone();
