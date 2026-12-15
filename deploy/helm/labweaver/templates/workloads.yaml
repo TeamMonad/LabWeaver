@@ -51,7 +51,11 @@ spec:
           {{- if $service.role }}
           args: ["--mode", {{ $service.role | quote }}]
           {{- end }}
-          ports: [{name: service, containerPort: {{ $service.port }}}]
+          ports:
+            - {name: service, containerPort: {{ $service.port }}}
+            {{- if eq $name "resource-service" }}
+            - {name: admission, containerPort: 9443}
+            {{- end }}
           {{- if ne $name "resource-worker" }}
           readinessProbe:
             httpGet: {path: {{ if eq $name "web" }}/health/ready{{ else }}/readyz{{ end }}, port: service, scheme: HTTPS}
@@ -131,7 +135,11 @@ kind: Service
 metadata: {name: {{ $name }}}
 spec:
   selector: {app: {{ $name }}}
-  ports: [{name: {{ if eq $name "web" }}http{{ else }}https{{ end }}, port: {{ $service.port }}, targetPort: service}]
+  ports:
+    - {name: {{ if eq $name "web" }}http{{ else }}https{{ end }}, port: {{ $service.port }}, targetPort: service}
+    {{- if eq $name "resource-service" }}
+    - {name: admission, port: 9443, targetPort: admission}
+    {{- end }}
 {{- end }}
 {{- if eq $name "web" }}
 ---

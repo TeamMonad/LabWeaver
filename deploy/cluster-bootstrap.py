@@ -1819,6 +1819,8 @@ elif args.action == 'service-configs':
     services = ['resource-service', 'resource-worker', 'sandbox-service', 'supervisor-service', 'access-gateway']
     directory_client()
     stage_authorization()
+    from cluster_platform import virtiofs_admission
+    virtiofs_admission(apply, get, STAGE, SITE.local_node['name'])
     # Apply/promote can precede the next VPN reconciliation. Preserve and
     # verify the effective legacy key *before* SSA replaces any startup copy.
     headscale = headscale_authority()

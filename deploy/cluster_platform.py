@@ -1,4 +1,6 @@
-"""Shared M1 platform objects reconciled by cluster-bootstrap.py (never stage-only)."""
+"""Platform infrastructure and stage-specific policies reconciled by cluster-bootstrap.py."""
+import base64
+import ipaddress
 import json
 import re
 
@@ -202,6 +204,44 @@ def docker_mirror(lock, apply, kubectl, site):
             {'toEndpoints': [{'matchLabels': {'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns'}}], 'toPorts': [{'ports': [{'port': '53', 'protocol': 'UDP'}, {'port': '53', 'protocol': 'TCP'}]}]},
             upstream]}})
     kubectl('-n', ns, 'rollout', 'status', 'deployment/docker-mirror', '--timeout=10m')
+
+
+def virtiofs_admission(apply, get, stage, control_plane):
+    """Limit the stateless virtiofs UID adapter to KubeVirt launcher creation in this stage."""
+    ns = 'lw-' + stage
+    controller = get('deployment', 'virt-controller', 'kubevirt')['spec']['template']['spec']['serviceAccountName']
+    ca = get('configmap', 'stage-ca', ns)['data']['ca.crt']
+    # In tunnel mode an API-server connection arrives from the control-plane
+    # Cilium router, not the node IP or the reserved kube-apiserver identity.
+    addresses = get('ciliumnode', control_plane)['spec']['addresses']
+    sources = [str(ipaddress.ip_network(ipaddress.ip_address(a['ip'])))
+               for a in addresses if a['type'] == 'CiliumInternalIP']
+    if not sources:
+        raise ValueError('missing control-plane Cilium router address for virtiofs admission')
+    port = 9443
+    apply({'apiVersion': 'cilium.io/v2', 'kind': 'CiliumNetworkPolicy',
+           'metadata': {'namespace': ns, 'name': 'virtiofs-admission'},
+           'spec': {'endpointSelector': {'matchLabels': {'app': 'resource-service'}},
+                    'ingress': [{'fromCIDR': sources, 'toPorts': [{'ports': [{'port': str(port), 'protocol': 'TCP'}]}]}]}})
+    name = ns + '-virtiofs'
+    apply({'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'MutatingWebhookConfiguration',
+           'metadata': {'name': name, 'labels': {'labweaver.io/stage': stage}},
+           'webhooks': [{
+               'name': name + '.labweaver.io', 'sideEffects': 'None', 'failurePolicy': 'Fail',
+               'timeoutSeconds': 5, 'admissionReviewVersions': ['v1'],
+               'clientConfig': {'caBundle': base64.b64encode(ca.encode()).decode(),
+                                'service': {'namespace': ns, 'name': 'resource-service',
+                                            'path': '/admission/virtiofs', 'port': port}},
+               'rules': [{'apiGroups': [''], 'apiVersions': ['v1'], 'operations': ['CREATE'],
+                          'resources': ['pods'], 'scope': 'Namespaced'}],
+               'namespaceSelector': {'matchLabels': {'labweaver.io/stage': stage},
+                                     'matchExpressions': [{'key': 'labweaver.io/project-id', 'operator': 'Exists'}]},
+               'objectSelector': {'matchLabels': {'kubevirt.io': 'virt-launcher', 'labweaver.io/stage': stage}},
+               'matchConditions': [
+                   {'name': 'controller', 'expression': f"request.userInfo.username == 'system:serviceaccount:kubevirt:{controller}'"},
+                   {'name': 'shared-directory', 'expression': "object.spec.containers.exists(c, c.name.startsWith('virtiofs-share-'))"},
+               ],
+           }]})
 
 
 def images_namespace(apply, stage):
