@@ -115,16 +115,12 @@ class Portal:
             seen.add(cursor)
             query['cursor'] = cursor
 
-    def ensure(self, path, label, body, existing, *, release_for=None):
+    def ensure(self, path, label, body, existing):
         if existing is None:
             row = self.request(path, body=body, label=label)
         else:
             row = existing
-        if release_for is not None:
-            check_content(row, {'experimentId': release_for, 'version': 1}, label)
-            check_content(row['snapshot'], body, label)
-        else:
-            check_content(row, body, label)
+        check_content(row, body, label)
         print(f'{"已复用" if existing else "已发布"}：{label}  {identifier(row)}')
         return row
 
@@ -621,6 +617,16 @@ def routing_ready(api, course, template, labs):
                             f'空项目至少需要 {describe_quota(ROUTING_DEMAND)}。')
 
 
+def installed_release(rows, experiment, desired, label):
+    # Teachers may explicitly publish a new, immutable version after a grader
+    # update. Never choose an older match over a conflicting current release.
+    latest = max(rows, key=lambda row: row['version'], default=None)
+    if latest is not None:
+        check_content(latest, {'experimentId': experiment}, label)
+        check_content(latest['snapshot'], desired, label)
+    return latest
+
+
 def publish_lesson(api, pid, cid, labs, title, make_release, *, label=None):
     lab = api.ensure('experiments', label or title, {'title': title, 'projectId': pid, 'courseId': cid},
                      unique((item for item in labs if item['title'] == title), title))
@@ -629,7 +635,15 @@ def publish_lesson(api, pid, cid, labs, title, make_release, *, label=None):
     release = make_release(lab['createdAt'])
     if datetime.fromisoformat(release['dueAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc):
         raise SeedError(f'{title} 已过截止日期；请由教师发布新的开放时间，不自动改写历史版本。')
-    api.ensure(path, title + ' · Release', release, unique(api.pages(path), title), release_for=lid)
+    release_label = title + ' · Release'
+    current = installed_release(api.pages(path), lid, release, release_label)
+    if current is None:
+        current = api.request(path, body=release, label=release_label)
+        check_content(current, {'experimentId': lid, 'version': 1}, release_label)
+        check_content(current['snapshot'], release, release_label)
+        print(f'已发布：{release_label}  {identifier(current)}')
+    else:
+        print(f'已复用：{release_label}  {identifier(current)}')
     print(f'实验：{api.base}/experiments/experiments/{lid}')
 
 

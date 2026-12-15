@@ -317,6 +317,19 @@ class SeedTests(unittest.TestCase):
                 seed.check_content(changed, cpp, 'exercise')
         self.assertEqual(cpp['dueAt'], '2029-02-28T14:05:04.003Z')
 
+    def test_only_the_current_immutable_lesson_can_satisfy_a_seed(self):
+        before = {'grader': {'image': 'grader@sha256:' + 'a' * 64}}
+        after = {'grader': {'image': 'grader@sha256:' + 'b' * 64}}
+        first = {'experimentId': 'lab', 'version': 1, 'snapshot': before}
+        second = {'experimentId': 'lab', 'version': 2, 'snapshot': after}
+        self.assertIsNone(seed.installed_release([], 'lab', after, 'C'))
+        for versions in ([first, second], [second, first]):
+            self.assertIs(seed.installed_release(iter(versions), 'lab', after, 'C'), second)
+            with self.assertRaises(seed.SeedError):
+                seed.installed_release(versions, 'lab', before, 'C')
+            with self.assertRaises(seed.SeedError):
+                seed.installed_release(versions, 'other', after, 'C')
+
     def test_run_both_compilers_and_check_the_example_artifact(self):
         with tempfile.TemporaryDirectory() as work:
             output = subprocess.check_output(['sh', '-c', seed.SUM_TASK], cwd=work, timeout=15)
