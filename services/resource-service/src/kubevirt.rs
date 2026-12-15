@@ -446,7 +446,7 @@ pub(crate) fn network_data(plan: &VmPlan) -> Result<String, CoreError> {
                 "match":{"macaddress":mac},"optional":true,
                 "addresses":[MASQUERADE_GUEST],
                 "routes":[{"to":"0.0.0.0/0","via":MASQUERADE_GATEWAY,"metric":100}],
-                "dhcp4":true,"dhcp6":false,"dhcp-identifier":"mac",
+                "dhcp4":true,"dhcp6":false,"accept-ra":false,"dhcp-identifier":"mac",
                 "dhcp4-overrides":{"use-routes":false}
             })
         } else if let Some(scope) = &plan.bindings.routing_sample {

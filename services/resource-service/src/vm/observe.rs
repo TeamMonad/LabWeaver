@@ -491,6 +491,8 @@ mod guest_access {
         let cidr = networks[0]["pod"]["vmNetworkCIDR"].as_str().unwrap();
         let gateway = crate::attached_network::first_usable(cidr)?;
         let primary = &ethernet["default"];
+        assert_eq!(primary["accept-ra"], false);
+        assert_eq!(primary["dhcp6"], false);
         assert_eq!(primary["dhcp4-overrides"]["use-routes"], false);
         assert_eq!(primary["routes"][0]["to"], "0.0.0.0/0");
         assert_eq!(primary["routes"][0]["via"], gateway.to_string());
