@@ -98,7 +98,9 @@ pub fn session(probe: bool) -> Result<()> {
         xfce.running()?;
         if !ready {
             let wm = command("/usr/bin/xprop", &account)
-                .args(["-root", "_NET_SUPPORTING_WM_CHECK"]).output()?;
+                .args(["-root", "_NET_SUPPORTING_WM_CHECK"])
+                .stdout(Stdio::piped())
+                .output()?;
             ready = wm.status.success() && String::from_utf8_lossy(&wm.stdout).contains("window id # 0x");
             if ready && probe {
                 return Ok(());
