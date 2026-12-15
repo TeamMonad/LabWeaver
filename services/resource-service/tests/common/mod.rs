@@ -436,7 +436,11 @@ impl Cluster {
             .and_then(|items| {
                 items.iter().find(|i| {
                     i["status"] == "ready"
-                        && (kind != "vm_disk" || i["source"].get("lxc").is_none())
+                        // The routing lab disk needs a signed course enrollment.
+                        // Use a catalogued general-purpose Ubuntu guest for this journey.
+                        && (kind != "vm_disk"
+                            || (i["source"].get("upload").is_some()
+                                && i["vmCapabilities"]["defaultUser"] == "ubuntu"))
                         && name.is_none_or(|name| i["name"] == name)
                 })
             })
