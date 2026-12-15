@@ -610,17 +610,15 @@ mod guest_access {
                 .unwrap();
             assert_eq!(disks[0]["name"], "system");
             assert_eq!(disks[0]["bootOrder"], 1);
-            if storage_class == "lw-nfs-data" {
-                assert_eq!(disks[0]["disk"]["io"], "native");
-            } else {
-                assert!(disks[0]["disk"].get("io").is_none());
-            }
             assert_eq!(disks[1]["name"], "cloudinit");
             assert_eq!(disks[2]["name"], "data");
             for disk in disks {
-                assert!(disk["disk"].get("cache").is_none());
-                if disk["name"] != "system" || storage_class != "lw-nfs-data" {
-                    assert!(disk["disk"].get("io").is_none());
+                assert_eq!(disk["disk"], json!({"bus":vm.spec.disk_bus}));
+                assert!(disk.get("cache").is_none());
+                if disk["name"] == "system" && storage_class == "lw-nfs-data" {
+                    assert_eq!(disk["io"], "native");
+                } else {
+                    assert!(disk.get("io").is_none());
                 }
             }
             assert!(disks[1].get("bootOrder").is_none());
