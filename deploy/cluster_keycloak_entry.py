@@ -4,6 +4,8 @@ import http.client
 import json
 import socket
 import ssl
+import time
+from datetime import datetime
 
 import cluster_entry as entry
 import cluster_keycloak_workload as workload
@@ -142,6 +144,54 @@ def revision(service, fence, source, vip):
     return ':'.join((meta['uid'], meta['resourceVersion'], checksum))
 
 
+def _pod_ready(pod, min_ready_seconds, now):
+    metadata, status = pod.get('metadata', {}), pod.get('status', {})
+    if metadata.get('deletionTimestamp') or status.get('phase') != 'Running':
+        return False
+    condition = next((item for item in status.get('conditions', [])
+                      if item.get('type') == 'Ready' and item.get('status') == 'True'), None)
+    if not condition or not condition.get('lastTransitionTime'):
+        return False
+    try:
+        ready_at = datetime.fromisoformat(condition['lastTransitionTime'].replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    return now - ready_at.timestamp() >= min_ready_seconds
+
+
+def wait_ready(get, kubectl, layouts, written, target, *, timeout=600, interval=1,
+               monotonic=None, sleep=None, now=None):
+    """Wait for the target Pod, not only stale Deployment status, to satisfy minReadySeconds."""
+    monotonic = monotonic or time.monotonic
+    sleep = sleep or time.sleep
+    now = now or time.time
+    deadline = monotonic() + timeout
+    while True:
+        deployment = get('deployment', workload.NAME, NAMESPACE)
+        if deployment is not None:
+            metadata = deployment.get('metadata', {})
+            if (metadata.get('uid') != written['metadata']['uid']
+                    or metadata.get('generation') != written['metadata']['generation']):
+                raise ValueError('identity rollout was superseded during readiness wait')
+            if (workload.mode(deployment, layouts) != target
+                    or not workload.guarded(deployment['spec'], layouts)):
+                raise ValueError('identity rollout changed layout during readiness wait')
+            if workload.ready(deployment):
+                pods = json.loads(kubectl(
+                    '-n', NAMESPACE, 'get', 'pods', '-o', 'json'))['items']
+                selector = deployment['spec'].get('selector', {}).get('matchLabels', {})
+                owned = [pod for pod in pods
+                         if not pod.get('metadata', {}).get('deletionTimestamp')
+                         and all(pod.get('metadata', {}).get('labels', {}).get(key) == value
+                                 for key, value in selector.items())]
+                min_ready = int(deployment['spec'].get('minReadySeconds', 0))
+                if selector and len(owned) == 1 and _pod_ready(owned[0], min_ready, now()):
+                    return deployment
+        if monotonic() >= deadline:
+            raise ValueError('identity rollout did not stay ready for minReadySeconds')
+        sleep(interval)
+
+
 def require_ready(get, kubectl, site, vip, layouts, *, preserve_legacy=False):
     service, fence, deployment = inspect(get, kubectl, site, vip, layouts)
     if not workload.ready(deployment):
@@ -203,11 +253,13 @@ def reconcile(action, approved, identity_revision, site, vip, layouts, get, kube
         # A failed new Pod must leave the old Pod serving. Restoration
         # is a separately approved action, never a timeout fallback.
         kubectl('-n', NAMESPACE, 'rollout', 'status', 'deployment/keycloak', '--timeout=10m')
+        wait_ready(get, kubectl, layouts, written, target)
         unchanged()
         current, installed, live = inspect(get, kubectl, site, vip, layouts)
         if (live['metadata']['uid'] != written['metadata']['uid']
                 or live['metadata']['generation'] != written['metadata']['generation']
                 or not workload.ready(live) or workload.mode(live, layouts) != target
+                or not workload.guarded(live['spec'], layouts)
                 or not installed or installed['metadata']['uid'] != fence['metadata']['uid']
                 or current['metadata']['uid'] != service['metadata']['uid'] or service_changes(current, vip, source)):
             raise ValueError('identity rollout was superseded or is not fully ready')

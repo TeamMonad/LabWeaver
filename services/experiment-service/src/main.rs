@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.database_url_secret_ref,
         &config.migrations_root,
         Domain::Experiment,
-        20,
+        service_runtime::pool_budget::EXPERIMENT,
     )
     .await?;
     let store = Store { pool: pool.clone() };

@@ -91,7 +91,7 @@ pub fn window_active(
 /// Whether a course-created resource start at `at` falls inside one of the
 /// course's approved reservation windows. A resource with no course never does.
 pub(crate) async fn in_course_window(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     course_id: Uuid,
     workspace: Uuid,
     at: OffsetDateTime,
@@ -104,7 +104,7 @@ pub(crate) async fn in_course_window(
     )
     .bind(course_id)
     .bind(workspace)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await?;
     for row in &rows {
         if window_active(

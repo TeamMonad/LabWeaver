@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.database_url_secret_ref,
         &config.migrations_root,
         Domain::Workspace,
-        20,
+        service_runtime::pool_budget::WORKSPACE,
     )
     .await?;
     let state = Arc::new(ApiState {

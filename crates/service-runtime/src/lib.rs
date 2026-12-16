@@ -9,6 +9,36 @@ use persistence::{CatalogDomain, Domain, MigrationCatalog, SchemaVerifier};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Fixed per-process PostgreSQL pool ceilings for the seven database-backed
+/// workloads. Production runs two replicas of each workload and CNPG allows
+/// roughly 88 client backends after fixed process pids (including Barman);
+/// this budget keeps 56 connections for services and leaves headroom for test
+/// runners, migrations, and rolling updates. Pool acquisition timeouts are
+/// unchanged; callers must not retry on timeout.
+pub mod pool_budget {
+    pub const ACCESS_GATEWAY: u32 = 2;
+    pub const EXPERIMENT: u32 = 4;
+    pub const RESOURCE_API: u32 = 4;
+    pub const RESOURCE_WORKER: u32 = 6;
+    pub const SANDBOX: u32 = 4;
+    pub const SUPERVISOR: u32 = 5;
+    pub const WORKSPACE: u32 = 3;
+
+    /// Total connections for one replica of every workload.
+    pub const PER_REPLICA_SET_TOTAL: u32 = ACCESS_GATEWAY
+        + EXPERIMENT
+        + RESOURCE_API
+        + RESOURCE_WORKER
+        + SANDBOX
+        + SUPERVISOR
+        + WORKSPACE;
+
+    /// Total connections across production's two-replica deployment.
+    pub const PROD_DOUBLE_REPLICA_TOTAL: u32 = PER_REPLICA_SET_TOTAL * 2;
+
+    const _: () = assert!(PER_REPLICA_SET_TOTAL == 28);
+    const _: () = assert!(PROD_DOUBLE_REPLICA_TOTAL == 56);
+}
 static SHUTDOWN: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
 

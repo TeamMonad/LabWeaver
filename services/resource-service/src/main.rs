@@ -33,7 +33,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.database_url_secret_ref,
         &config.migrations_root,
         Domain::Resource,
-        32,
+        if worker_mode {
+            service_runtime::pool_budget::RESOURCE_WORKER
+        } else {
+            service_runtime::pool_budget::RESOURCE_API
+        },
     )
     .await?;
     let clients = selected_cluster(&config).await?;

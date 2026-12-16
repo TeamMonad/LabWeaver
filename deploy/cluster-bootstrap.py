@@ -32,11 +32,12 @@ yaml.SafeLoader.add_constructor('tag:yaml.org,2002:value', yaml.SafeLoader.const
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
+import cluster_entry as entry
 import cluster_keycloak_entry as identity_entry
 import cluster_keycloak_workload as identity_workload
 DOMAINS = ('platform', 'resource', 'sandbox', 'workspace', 'experiment', 'access')
 parser = argparse.ArgumentParser(description=__doc__)
-from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, Upgrade as VpnUpgrade
+from cluster_vpn_upgrade import ACTIONS as VPN_ACTIONS, CommandFailure, Upgrade as VpnUpgrade, parse_admission_denials
 ENTRY_ACTIONS = ('entry-inspect', 'entry-prepare', 'entry-check', 'entry-switch', *identity_entry.ACTIONS)
 parser.add_argument('action', choices=('prepare', 'prepare-stage', 'stage-template', 'cilium', 'operators', 'barman-operator', 'barman-test', 'barman-supervise', 'ingress', *ENTRY_ACTIONS, 'harbor', 'identity', 'stage', 'verify', 'runtimeclass', 'cri-restart', 'template-open', 'template-seal', 'service-configs', 's3', 's3-cors', 'data-disk', 'rawfile', 'docker-mirror', 'priorityclasses', 'vpn', *VPN_ACTIONS, 'backup', 'artifact-restore'))
 parser.add_argument('--vpn-approval', type=Path, help='vpn-upgrade only: protected 0600 copy of vpn-inspect JSON with approved set to true')
@@ -130,13 +131,16 @@ def run(argv, data=None, env=None):
     if completed.returncode:
         # Preserve diagnostics only in the protected operator directory; never echo secrets.
         diagnostic = ('stage-' + STAGE + '-' if STAGE_ONLY else '') + args.action
-        failure = {'program': Path(argv[0]).name, 'returncode': completed.returncode}
+        program = Path(argv[0]).name
+        stderr = completed.stderr.decode(errors='replace')
+        failure = {'program': program, 'returncode': completed.returncode}
         if args.action not in ENTRY_ACTIONS:
-            failure.update(stdout=completed.stdout.decode(errors='replace'), stderr=completed.stderr.decode(errors='replace'))
+            failure.update(stdout=completed.stdout.decode(errors='replace'), stderr=stderr)
         save(private / ('failure-' + diagnostic + '.json'), failure)
         if STAGE_ONLY and 'gateway' in argv and 'patch' in argv and (b'Conflict' in completed.stderr or b'resourceVersion' in completed.stderr or b'test failed' in completed.stderr):
             raise SystemExit(75)
-        raise RuntimeError('bootstrap subprocess failed: ' + Path(argv[0]).name + '; protected diagnostics: failure-' + diagnostic + '.json')
+        raise CommandFailure(program, completed.returncode, 'failure-' + diagnostic + '.json',
+                             admission_denials=parse_admission_denials(stderr) if program == 'kubectl' else ())
     return completed.stdout
 
 def kubectl(*argv, data=None):
@@ -703,7 +707,9 @@ def entry_handshake(host, vip, source, proxy):
     # The preflight must take the same path as HAProxy. A non-node client
     # distinguishes a gateway trusting the TCP peer from one trusting the
     # unverified address in the preamble. No cookies or identity grants.
-    with socket.create_connection((vip, 443), timeout=5, source_address=(source, 0)) as stream:
+    with socket.create_connection(
+            (vip, 443), timeout=5,
+            source_address=entry.preflight_source(vip, SITE.gateway_vip, source, proxy)) as stream:
         if proxy:
             stream.sendall(b'\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c' + socket.inet_aton('192.0.2.1')
                            + socket.inet_aton(source) + b'\xc0\x00\x01\xbb')
@@ -715,7 +721,6 @@ def entry_handshake(host, vip, source, proxy):
                         raise ValueError('portal readiness preflight failed: ' + host)
 
 def public_entry():
-    import cluster_entry as entry
     keycloak_action = args.action in identity_entry.ACTIONS
     name = entry.ENTRY
     cm = get('configmap', name, name)
@@ -755,7 +760,7 @@ def public_entry():
         # Validate the entire SNI table before touching even an inactive VIP.
         vips = entry_vips((STAGE,) if args.action == 'entry-prepare' else ())
         current, selected, text = entry.plan(cm, SITE, vips, source, STAGE, args.action, requested, args.entry_revision)
-        if args.action == 'entry-switch' and current == selected:
+        if args.action == 'entry-switch' and current == selected and text == previous:
             return
     pod = entry.active_pod(daemon, SITE, kubectl)
     if get('configmap', 'cilium-config', 'kube-system')['data'].get('policy-cidr-match-mode') != 'nodes':
@@ -866,7 +871,6 @@ def public_entry():
 # Isolated dev/test stages and portal recovery remain independent.
 if ((STAGE == 'prod' and args.action in ('s3', 'stage', 'service-configs', 'verify'))
         or (args.action in ('prepare', 'ingress', 'identity') and get('deployment', 'keycloak', 'lw-identity'))):
-    import cluster_entry as entry
     vips = entry_vips(())
     cm = get('configmap', entry.ENTRY, entry.ENTRY)
     if not cm:

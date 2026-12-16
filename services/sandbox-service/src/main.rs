@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.database_url_secret_ref,
         &config.migrations_root,
         Domain::Sandbox,
-        32,
+        service_runtime::pool_budget::SANDBOX,
     )
     .await?;
     let secrets = SecretKeys::load(

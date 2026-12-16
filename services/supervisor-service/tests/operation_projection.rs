@@ -1,11 +1,15 @@
 //! Exercise operation projection transitions against a disposable migrated database.
+use auth::KeyRing;
 use contracts::{
     OperationId, UtcTimestamp,
     platform::{OperationStatus, UserOperationEvent},
 };
-use sqlx::PgPool;
-use supervisor_service::store::Store;
+use persistence::mutation::MutationScope;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{collections::BTreeSet, time::Duration};
+use supervisor_service::{identity::Actor, store::Store};
 use test_support::{TestResult, postgres};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 fn event(
@@ -171,6 +175,125 @@ async fn stale_intermediates_do_not_regress_failed_and_only_real_retries_finaliz
         .fetch_one(&pool)
         .await?;
         assert_eq!(source, "resource");
+        Ok(())
+    })
+    .await
+}
+
+fn actor(issuer: &str, subject: &str, admin: bool) -> Actor {
+    Actor {
+        issuer: issuer.into(),
+        subject: subject.into(),
+        client_id: "labweaver-web".into(),
+        admin,
+        teacher: false,
+        scope: MutationScope::User {
+            issuer: issuer.into(),
+            client_id: "labweaver-web".into(),
+            subject: subject.into(),
+        },
+        consumer_id: None,
+        tenant: None,
+        mapped_project: None,
+        service: None,
+    }
+}
+
+#[tokio::test]
+async fn get_operation_does_not_borrow_a_second_pool_connection() -> TestResult {
+    postgres::run(|pool| async move {
+        let project = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO platform.projects(id,name,billing_project_id) VALUES($1,'Pool Project',$1)",
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO platform.memberships(id,project_id,issuer,subject_id,role) VALUES($1,$2,'issuer','member','editor')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        let mut operations = Vec::new();
+        for _ in 0..8 {
+            let operation = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO platform.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,result,sync_pending) VALUES($1,$2,'member','issuer','labweaver-web',$3,'createProject','succeeded',$4,false)",
+            )
+            .bind(operation)
+            .bind(project)
+            .bind(Uuid::now_v7())
+            .bind(serde_json::json!({"ok": true}))
+            .execute(&pool)
+            .await?;
+            operations.push(operation);
+        }
+
+        // Eight simultaneous reads against a two-connection pool: holding the
+        // transaction while borrowing a second pooled connection starves here.
+        let limited = PgPoolOptions::new()
+            .max_connections(2)
+            .min_connections(2)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let store = Store {
+            pool: limited.clone(),
+            smtp: false,
+        };
+        let member = actor("issuer", "member", false);
+        let keys = KeyRing::parse(
+            "test".into(),
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+        )?;
+        let mut tasks = JoinSet::new();
+        for operation in &operations {
+            let store = store.clone();
+            let member = member.clone();
+            let keys = keys.clone();
+            let operation = *operation;
+            tasks.spawn(async move { store.get_operation(&member, operation, &keys).await });
+        }
+        let mut returned = BTreeSet::new();
+        while let Some(joined) = tasks.join_next().await {
+            let operation = joined
+                .map_err(|error| format!("get_operation task failed: {error}"))??;
+            assert_eq!(operation.status, OperationStatus::Succeeded);
+            returned.insert(operation.operation_id.as_uuid().to_string());
+        }
+        assert_eq!(
+            returned,
+            operations.iter().map(Uuid::to_string).collect::<BTreeSet<_>>()
+        );
+
+        // Authorization semantics remain: a non-member cannot read a project
+        // operation, and project-less operations remain admin-only.
+        let outsider = actor("issuer", "outsider", false);
+        let denied = match store.get_operation(&outsider, operations[0], &keys).await {
+            Ok(_) => return Err("non-member read must be rejected".into()),
+            Err(error) => error,
+        };
+        assert_eq!(denied.status, http::StatusCode::NOT_FOUND);
+        let admin_only = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO platform.operations(operation_id,project_id,actor,actor_issuer,client_id,object_id,action,status,result,sync_pending) VALUES($1,NULL,'member','issuer','labweaver-web',$2,'resolveExternal','succeeded',$3,false)",
+        )
+        .bind(admin_only)
+        .bind(Uuid::now_v7())
+        .bind(serde_json::json!({"ok": true}))
+        .execute(&store.pool)
+        .await?;
+        let denied = match store.get_operation(&member, admin_only, &keys).await {
+            Ok(_) => return Err("non-admin project-less read must be rejected".into()),
+            Err(error) => error,
+        };
+        assert_eq!(denied.status, http::StatusCode::FORBIDDEN);
+        let admin = actor("issuer", "admin", true);
+        store.get_operation(&admin, admin_only, &keys).await?;
+
+        limited.close().await;
         Ok(())
     })
     .await

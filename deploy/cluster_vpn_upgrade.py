@@ -37,6 +37,35 @@ def require(condition, reason):
         raise ValueError('VPN upgrade: ' + reason)
 
 
+class CommandFailure(RuntimeError):
+    """Subprocess failure with explicit safe fields and protected diagnostics."""
+
+    def __init__(self, program, returncode, diagnostic, *, admission_denials=()):
+        self.program = program
+        self.returncode = returncode
+        self.diagnostic = diagnostic
+        self.admission_denials = tuple(admission_denials)
+        super().__init__('bootstrap subprocess failed: ' + program + '; protected diagnostics: ' + diagnostic)
+
+
+# Kubernetes apiserver wraps policy denials as:
+# ValidatingAdmissionPolicy '<policy>' with binding '<binding>' denied request: <message>
+# The enclosing kubectl error may say "invalid" or "Forbidden"; only the
+# structured policy fields are retained, never raw stdout/stderr.
+ADMISSION_DENIAL = re.compile(
+    r"ValidatingAdmissionPolicy\s+['\"]?(?P<policy>[^'\"\s]+)['\"]?\s+"
+    r"with binding\s+['\"]?(?P<binding>[^'\"\s]+)['\"]?\s+"
+    r"denied request:\s*(?P<message>[^\r\n]*)")
+
+
+def parse_admission_denials(text):
+    if not isinstance(text, str) or not text:
+        return ()
+    return tuple({'policy': match.group('policy'), 'binding': match.group('binding'),
+                  'message': match.group('message')}
+                 for match in ADMISSION_DENIAL.finditer(text))
+
+
 def objects(stage, expression):
     require(stage in ('dev', 'test', 'prod'), 'invalid stage')
     ns = 'lw-' + stage + '-vpn'
@@ -416,9 +445,47 @@ class Upgrade:
             require(time.monotonic() < deadline, 'policy generation not observed; inspect again')
             time.sleep(1)
 
-    def probe(self, pairs, modes):
+    def _expected_policy_current(self, expected):
+        obj = self.read(self.policy)
+        if not obj:
+            return False
+        meta = obj.get('metadata', {})
+        expected_meta = expected.get('metadata', {})
+        return (meta.get('uid') == expected_meta.get('uid')
+                and meta.get('generation') == expected_meta.get('generation')
+                and obj.get('spec') == expected.get('spec'))
+
+    def _temporary_denial(self, error, expected):
+        validations = expected.get('spec', {}).get('validations')
+        if not isinstance(validations, list) or len(validations) != 1:
+            return False
+        message = validations[0].get('message')
+        if message not in (OLD_MESSAGE, MESSAGE):
+            return False
+        denials = getattr(error, 'admission_denials', None)
+        if denials is None:
+            # Compatibility for explicit test doubles or other structured
+            # wrappers that expose only an explicit error message, never locals.
+            denials = parse_admission_denials(str(error))
+        return any(isinstance(denial, dict)
+                   and denial.get('policy') == self.policy['metadata']['name']
+                   and denial.get('binding') == self.binding['metadata']['name']
+                   and denial.get('message') == message
+                   for denial in denials)
+
+    def probe(self, pairs, modes, *, cas=False):
         # A server-side dry run also exercises the binding and the apiserver's
         # admission cache. No Job, secret, PVC or actual Pod is created.
+        expected = copy.deepcopy(self.vap) if cas else None
+        if cas:
+            validations = expected.get('spec', {}).get('validations') if expected else None
+            require(isinstance(validations, list) and len(validations) == 1
+                    and validations[0].get('message') in (OLD_MESSAGE, MESSAGE)
+                    and validations == [{'expression': tailnet.image_fence(self.stage, self.base, pairs, modes),
+                                         'message': validations[0]['message']}],
+                    'admission probe is not authorized by the confirmed policy')
+        deadline = time.monotonic() + 45 if cas else None
+
         def pod(labels, containers, init):
             spec = {'restartPolicy': 'Never', 'automountServiceAccountToken': False,
                     'containers': [{'name': name, 'image': image} for name, image in containers]}
@@ -426,7 +493,24 @@ class Upgrade:
                 spec['initContainers'] = [{'name': name, 'image': image} for name, image in init]
             data = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'namespace': self.ns,
                     'generateName': 'vpn-admission-', 'labels': {STAGE: self.stage, **labels}}, 'spec': spec}
-            self.kube('-n', self.ns, 'create', '--dry-run=server', '-o', 'name', '-f', '-', data=json.dumps(data).encode())
+            encoded = json.dumps(data).encode()
+            last_error = None
+            while True:
+                if cas and last_error is not None and not self._expected_policy_current(expected):
+                    raise ValueError('VPN upgrade: admission policy changed during cache wait') from last_error
+                try:
+                    self.kube('-n', self.ns, 'create', '--dry-run=server', '-o', 'name', '-f', '-', data=encoded)
+                    return
+                except Exception as error:
+                    if not cas or not self._temporary_denial(error, expected):
+                        raise
+                    if not self._expected_policy_current(expected):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(1)
+                    last_error = error
+
         for restic, sqlite in sorted(pairs):
             pod({'app': 'lw-headscale-backup', LABEL: 'true'}, [('restic', restic)], [('sqlite-backup', sqlite)])
         for mode, images in modes.items():
@@ -465,16 +549,19 @@ class Upgrade:
                 self.patch(self.previous, self.target, dry_run=True)
             self.patch(self.vap, self.bridge, dry_run=True)
             self.jobsafe()
-            self.vap = self.patch(self.vap, self.bridge)
+            before = self.vap
+            self.vap = self.patch(before, self.bridge)
+            confirmed_cas = self.vap is not before
         else:
             apply(self.policy)
             self.vap = self.read(self.policy)
+            confirmed_cas = False
         if not self.bound:
             apply(self.binding)
             self.bound = self.read(self.binding)
         validate_policy(self.bound, self.binding)
         self.observe(self.vap)
-        self.probe({self.old or self.target, self.target}, self.during)
+        self.probe({self.old or self.target, self.target}, self.during, cas=confirmed_cas)
         if self.moving:
             self.jobsafe()
             self.unchanged(self.binding, self.bound)
@@ -494,8 +581,9 @@ class Upgrade:
             self.unchanged(self.cron, self.previous)
             self.patch(self.vap, desired, dry_run=True)
             self.jobsafe()
-            self.observe(self.patch(self.vap, desired))
-            self.probe({self.target}, images)
+            updated = self.patch(self.vap, desired)
+            self.observe(updated)
+            self.probe({self.target}, images, cas=True)
 
     def finish(self):
         if self.during != pins_for(self.sidecars):

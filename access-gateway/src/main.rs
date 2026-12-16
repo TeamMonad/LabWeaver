@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.database_url_secret_ref,
         &config.migrations_root,
         Domain::Access,
-        32,
+        service_runtime::pool_budget::ACCESS_GATEWAY,
     )
     .await?;
     let mut roots = rustls::RootCertStore::empty();
