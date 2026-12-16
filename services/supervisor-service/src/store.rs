@@ -287,23 +287,7 @@ impl Store {
         Ok(response)
     }
     pub async fn get_project(&self, actor: &Actor, id: Uuid) -> Result<Project, Error> {
-        // Lock-free read: `project_access!()` + `project_with_access()` enforce the exact
-        // same visibility verdict as `authorize(..., owner = false)` without acquiring an
-        // exclusive `FOR UPDATE` lock on `platform.projects`.
-        let row = sqlx::query(concat!(
-            "SELECT p.*,",
-            project_access!(),
-            " FROM platform.projects p WHERE p.id=$1 AND p.deleted_at IS NULL"
-        ))
-        .bind(id)
-        .bind(actor.admin)
-        .bind(&actor.issuer)
-        .bind(&actor.subject)
-        .bind(actor.mapped_project)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(Error::not_found)?;
-        project_with_access(&row)
+        load_project(&self.pool, actor, id).await
     }
     pub async fn list_projects(
         &self,
@@ -435,10 +419,10 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM platform.projects WHERE id=$1 AND deleted_at IS NULL)",
             )
             .bind(project_id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
             if exists {
-                self.get_project(actor, project_id).await?;
+                load_project(&mut *tx, actor, project_id).await?;
             } else if !(actor.admin
                 || (row.try_get::<String, _>("actor_issuer")? == actor.issuer
                     && row.try_get::<String, _>("actor")? == actor.subject
@@ -851,6 +835,31 @@ pub(crate) fn stored_revision(row: &PgRow) -> Result<Revision, Error> {
             .map_err(|_| Error::invalid("Invalid revision"))?,
     )
     .map_err(|_| Error::invalid("Invalid revision"))
+}
+// Lock-free read: `project_access!()` + `project_with_access()` enforce the exact
+// same visibility verdict as `authorize(..., owner = false)` without acquiring an
+// exclusive `FOR UPDATE` lock on `platform.projects`. Accepts either a pool or a
+// transaction executor so callers inside a transaction never borrow a second pool
+// connection.
+async fn load_project<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
+    actor: &Actor,
+    id: Uuid,
+) -> Result<Project, Error> {
+    let row = sqlx::query(concat!(
+        "SELECT p.*,",
+        project_access!(),
+        " FROM platform.projects p WHERE p.id=$1 AND p.deleted_at IS NULL"
+    ))
+    .bind(id)
+    .bind(actor.admin)
+    .bind(&actor.issuer)
+    .bind(&actor.subject)
+    .bind(actor.mapped_project)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    project_with_access(&row)
 }
 pub(crate) fn project_with_access(row: &PgRow) -> Result<Project, Error> {
     let via_organization_admin: bool = row.try_get("via_org")?;
