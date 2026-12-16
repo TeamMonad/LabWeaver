@@ -673,6 +673,63 @@ async fn create(
         .await?;
     response(accepted)
 }
+pub(crate) struct PreparedCredits {
+    skip: bool,
+    meters: Vec<crate::billing::MeterAllocation>,
+    gpu_error: Option<Error>,
+}
+impl PreparedCredits {
+    pub(crate) fn base(kind: &str, spec: &Value) -> Self {
+        if kind == "network" {
+            return Self { skip: true, meters: Vec::new(), gpu_error: None };
+        }
+        Self { skip: false, meters: crate::billing::meters_for(kind, spec), gpu_error: None }
+    }
+}
+/// Network reads used for Credits admission happen before the caller's transaction.
+/// Any GPU discovery error is retained and only surfaces when billing is enabled,
+/// keeping the disabled-billing fast path and the enabled path consistent.
+pub(crate) async fn prepare_credits(
+    worker: &Worker,
+    kind: &str,
+    spec: &Value,
+    placement: crate::billing::gpu::Placement<'_>,
+) -> PreparedCredits {
+    let mut prepared = PreparedCredits::base(kind, spec);
+    if prepared.skip {
+        return prepared;
+    }
+    let profile = if kind == "container" { &spec["profile"] } else { spec };
+    if profile["gpu"].is_object() {
+        match crate::billing::gpu::candidates(worker, kind, profile, placement).await {
+            Ok(meters) => prepared.meters.extend(meters),
+            Err(error) => prepared.gpu_error = Some(error),
+        }
+    }
+    prepared
+}
+pub(crate) async fn admit_credits_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    payer: Uuid,
+    prepared: PreparedCredits,
+) -> Result<(), Error> {
+    if prepared.skip {
+        return Ok(());
+    }
+    let at = time::OffsetDateTime::now_utc();
+    if !crate::billing::enabled(tx, at)
+        .await
+        .map_err(crate::requests::billing_error)?
+    {
+        return Ok(());
+    }
+    if let Some(error) = prepared.gpu_error {
+        return Err(error);
+    }
+    crate::billing::admit(tx, payer, &prepared.meters, at)
+        .await
+        .map_err(crate::requests::billing_error)
+}
 /// Refuse a create or restart when the paying account has no balance or a meter the
 /// resource will use has no effective rate. A disabled billing configuration admits
 /// everything and still records real usage. Existing resources keep running into a
@@ -684,24 +741,12 @@ pub(crate) async fn admit_credits(
     spec: &Value,
     placement: crate::billing::gpu::Placement<'_>,
 ) -> Result<(), Error> {
-    let pool = &worker.store.pool;
-    let mut meters = crate::billing::meters_for(kind, spec);
-    let profile = if kind == "container" { &spec["profile"] } else { spec };
-    if profile["gpu"].is_object() {
-        if !crate::billing::BillingStore::new(pool.clone()).settings().await
-            .map_err(crate::requests::billing_error)?.is_some_and(|s| s.billing_enabled)
-        {
-            return Ok(());
-        }
-        meters.extend(crate::billing::gpu::candidates(worker, kind, profile, placement).await?);
-    }
-    if kind == "network" {
+    let prepared = prepare_credits(worker, kind, spec, placement).await;
+    if prepared.skip {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
-    crate::billing::admit(&mut tx, payer, &meters, time::OffsetDateTime::now_utc())
-        .await
-        .map_err(crate::requests::billing_error)?;
+    let mut tx = worker.store.pool.begin().await?;
+    admit_credits_in_tx(&mut tx, payer, prepared).await?;
     tx.commit().await?;
     Ok(())
 }

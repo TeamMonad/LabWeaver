@@ -184,14 +184,14 @@ pub async fn release_execution(tx: &mut Tx<'_>, resource: Uuid) -> Result<(),Err
     Ok(())
 }
 
-pub(crate) async fn inherited(pool: &PgPool, project: Uuid) -> Result<Option<ProjectLimits>,Error> {
+pub(crate) async fn inherited(conn: &mut sqlx::PgConnection, project: Uuid) -> Result<Option<ProjectLimits>,Error> {
     let row = sqlx::query("SELECT r.cpu,r.memory,r.storage_gib,r.vm_count
         FROM resource.course_execution_reservations r
         JOIN platform.course_quota_projects h ON h.project_id=r.project_id AND h.payer_id=r.payer_id
         JOIN experiment.course_quota_courses c ON c.course_id=r.course_id AND c.payer_id=h.payer_id AND c.organization_id=h.organization_id
         JOIN experiment.course_quota_projects e ON e.course_id=r.course_id AND e.project_id=r.project_id
         WHERE r.project_id=$1 AND r.released_at IS NULL")
-        .bind(project).fetch_optional(pool).await?;
+        .bind(project).fetch_optional(&mut *conn).await?;
     row.map(|r| Ok(ProjectLimits {
         cpu:r.try_get("cpu")?,memory:r.try_get("memory")?,storage_gib:r.try_get::<i32,_>("storage_gib")? as u32,
         vm_count:r.try_get::<i32,_>("vm_count")? as u32,gpu:0,privileged_containers:false,

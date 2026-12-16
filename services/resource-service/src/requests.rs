@@ -273,7 +273,7 @@ pub async fn approve(
         if request.target == RequestTarget::Project {
             let pool = match request.routed_to_pool {
                 Some(pool) => pool,
-                None => pools::platform_pool(&s.store.pool).await?,
+                None => pools::platform_pool(&mut tx).await?,
             };
             pools::reserve(&mut tx, pool, &delta).await?;
         }

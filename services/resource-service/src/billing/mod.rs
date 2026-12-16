@@ -287,17 +287,19 @@ pub async fn grant_in_tx(
     .await?;
     Ok(response)
 }
+pub async fn enabled(tx: &mut Tx<'_>, at: OffsetDateTime) -> Result<bool, BillingError> {
+    sqlx::query("SELECT id FROM resource.billing_configuration_lock FOR SHARE")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT billing_enabled FROM resource.billing_settings WHERE effective_from<=$1 ORDER BY effective_from DESC,version DESC LIMIT 1),false)").bind(at).fetch_one(&mut **tx).await?)
+}
 pub async fn admit(
     tx: &mut Tx<'_>,
     payer: Uuid,
     meters: &[MeterAllocation],
     at: OffsetDateTime,
 ) -> Result<(), BillingError> {
-    sqlx::query("SELECT id FROM resource.billing_configuration_lock FOR SHARE")
-        .fetch_one(&mut **tx)
-        .await?;
-    let enabled: bool=sqlx::query_scalar("SELECT COALESCE((SELECT billing_enabled FROM resource.billing_settings WHERE effective_from<=$1 ORDER BY effective_from DESC,version DESC LIMIT 1),false)").bind(at).fetch_one(&mut **tx).await?;
-    if !enabled {
+    if !enabled(tx, at).await? {
         return Ok(());
     }
     lock_account(tx, payer).await?;

@@ -346,9 +346,9 @@ pub(super) fn pool_unconfigured() -> Error {
 
 /// The platform root pool, or `pool_unconfigured` when an administrator has not
 /// filled in its ceiling yet.
-pub async fn platform_pool(pool: &PgPool) -> Result<Uuid, Error> {
+pub async fn platform_pool(tx: &mut Transaction<'_, Postgres>) -> Result<Uuid, Error> {
     let row = sqlx::query("SELECT id,cpu,memory,storage_gib,gpu,vm_count FROM resource.pools WHERE kind='platform'")
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(pool_unconfigured)?;
     let configured = Quantities::parse(
@@ -422,7 +422,7 @@ pub async fn reserve_project(
     };
     // An organization pool can stand alone until the first-run wizard configures the
     // platform root; a project with no organization has nowhere else to reserve.
-    let root = match platform_pool(&s.store.pool).await {
+    let root = match platform_pool(&mut tx).await {
         Ok(root) => Some(root),
         Err(error) if error.code == "pool_unconfigured" && org_pool.is_some() => None,
         Err(error) => return Err(error),
@@ -533,5 +533,30 @@ pub(super) async fn access_project_organization(
             .fetch_optional(pool)
             .await?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn platform_pool_reads_through_the_callers_transaction() -> test_support::TestResult {
+        test_support::postgres::run(|pool| async move {
+            let id = Uuid::now_v7();
+            sqlx::query("INSERT INTO resource.pools(id,kind,owner_id,parent_pool_id,cpu,memory,storage_gib,gpu,vm_count) VALUES($1,'platform',NULL,NULL,'1','1Gi',1,'0',0)")
+                .bind(id).execute(&pool).await?;
+            let low = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(pool.connect_options().as_ref().clone())
+                .await?;
+            let root = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                let mut tx = low.begin().await?;
+                let root = platform_pool(&mut tx).await?;
+                tx.commit().await?;
+                Ok::<_, Error>(root)
+            }).await.map_err(|_| "platform_pool borrowed a second pool connection")??;
+            assert_eq!(root, id);
+            Ok(())
+        }).await
+    }
 }
 

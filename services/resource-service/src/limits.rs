@@ -15,7 +15,7 @@ use axum::{
 use contracts::resource::PutProjectLimits;
 use k8s_openapi::api::core::v1::Namespace;
 use kube::Api;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 pub async fn effective(
@@ -23,12 +23,27 @@ pub async fn effective(
     defaults: &ProjectLimits,
     project: Uuid,
 ) -> Result<(ProjectLimits, u64), Error> {
+    let mut conn = pool.acquire().await?;
+    effective_on(&mut conn, defaults, project).await
+}
+pub(crate) async fn effective_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    defaults: &ProjectLimits,
+    project: Uuid,
+) -> Result<(ProjectLimits, u64), Error> {
+    effective_on(&mut **tx, defaults, project).await
+}
+async fn effective_on(
+    conn: &mut PgConnection,
+    defaults: &ProjectLimits,
+    project: Uuid,
+) -> Result<(ProjectLimits, u64), Error> {
     let Some(row) = sqlx::query("SELECT cpu,memory,storage_gib,gpu,vm_count,privileged_containers,revision FROM resource.project_limits WHERE project_id=$1")
         .bind(project)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?
     else {
-        let inherited = crate::pools::course_limits::inherited(pool, project).await?;
+        let inherited = crate::pools::course_limits::inherited(conn, project).await?;
         return Ok((inherited.unwrap_or_else(|| defaults.clone()), 0));
     };
     decode(&row)
