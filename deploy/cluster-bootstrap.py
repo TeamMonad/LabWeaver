@@ -1077,7 +1077,7 @@ elif args.action == 'operators':
     # M12 platform alerts and the Kueue scrape target: shared objects applied
     # idempotently on every operators run (the apply helper fences divergence).
     apply(yaml.safe_load((ROOT / 'deploy/monitoring/lw-platform-rules.yaml').read_text()))
-    apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 8443, 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
+    apply({'apiVersion': 'monitoring.coreos.com/v1', 'kind': 'ServiceMonitor', 'metadata': {'name': 'lw-kueue', 'namespace': 'kueue-system'}, 'spec': {'selector': {'matchLabels': {'control-plane': 'controller-manager'}}, 'endpoints': [{'port': 'https', 'scheme': 'https', 'path': '/metrics', 'tlsConfig': {'insecureSkipVerify': True}}]}})
 
 elif args.action in ENTRY_ACTIONS:
     public_entry()
