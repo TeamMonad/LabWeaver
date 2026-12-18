@@ -149,6 +149,7 @@ site:
     test: 172.16.128.0/18
     prod: 172.16.0.0/17
   nodeCidrs: [203.0.113.0/24]                         # node LAN; protected from attached networks and sandbox egress
+  # reservedCidrs: [198.51.100.0/24]                   # optional site-reserved ranges (e.g. host Docker pools) custom attached networks and their routes must never overlap; canonical CIDRs, mutually disjoint and disjoint from accessNetwork
   egressProbeUrl: https://pypi.org/simple/pip/        # proxy-free probe deciding labweaver.io/egress-direct
   egressProxy: {host: 192.0.2.95, port: 3128}         # optional upstream HTTP proxy for docker-mirror; omit for direct 443 egress
   # Optional. Select only trusted HTTPS mirrors; order is significant.

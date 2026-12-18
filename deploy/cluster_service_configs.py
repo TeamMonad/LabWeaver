@@ -149,6 +149,7 @@ def render(root, stage, private, config, get, kubectl, save, credentials, featur
         'pod_cidrs': list(dict.fromkeys([kubeadm['networking']['podSubnet'], *cilium['cluster-pool-ipv4-cidr'].split(',')])),
         'service_cidrs': kubeadm['networking']['serviceSubnet'].split(','),
         'node_cidrs': node_cidrs,
+        'reserved_cidrs': site.reserved_cidrs,
         'dns_namespace': 'kube-system',
         'dns_service': 'kube-dns',
     }

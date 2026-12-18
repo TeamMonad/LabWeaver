@@ -11,6 +11,11 @@ pub struct ClusterNetworkFacts {
     pub pod_cidrs: Vec<String>,
     pub service_cidrs: Vec<String>,
     pub node_cidrs: Vec<String>,
+    /// Site-reserved ranges (for example host Docker pools) that custom
+    /// attached networks must never overlap. Attached-network scope only:
+    /// egress exclusions deliberately do not consume this list.
+    #[serde(default)]
+    pub reserved_cidrs: Vec<String>,
     pub dns_namespace: String,
     pub dns_service: String,
 }
