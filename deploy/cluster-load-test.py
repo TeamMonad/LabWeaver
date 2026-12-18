@@ -467,7 +467,11 @@ def decimal(value):
 
 
 def timestamp(value):
-    parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    # Python 3.10 fromisoformat accepts only 3- or 6-digit fractions; pad or
+    # truncate to microseconds, as cluster_headscale_drill already does for
+    # over-long fractions. fromisoformat keeps strict ISO validation.
+    normalized = re.sub(r'\.(\d+)', lambda m: '.' + m.group(1).ljust(6, '0')[:6], value, count=1)
+    parsed = datetime.fromisoformat(normalized.replace('Z', '+00:00'))
     require(parsed.tzinfo is not None, 'billing timestamp missing timezone')
     return parsed
 

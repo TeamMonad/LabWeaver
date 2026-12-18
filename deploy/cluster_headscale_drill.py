@@ -346,6 +346,7 @@ class HeadscaleDrill:
             spec['volumes'].append({'name': 'ca', 'secret': {'secretName': 'lw-headscale-backup',
                                     'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}})
             labels['labweaver.io/backup'] = 'true'
+            labels['app'] = 'lw-headscale-backup'
         self.create('Pod', name, spec, ns=VPN if reader else self.ns, labels=labels)
 
     def wait_container(self, name, container_name):
@@ -407,20 +408,20 @@ class HeadscaleDrill:
                                 'podSelector': {'matchLabels': {'app': 'minio'}}}], 'ports': [{'port': 9000}]}],
         }, ns=VPN)
         ref = lambda key: {'secretKeyRef': {'name': 'lw-headscale-backup', 'key': key}}
-        session = container('read-session', self.d.python_image, [('ca', '/ca', True), ('session', '/session', False)],
+        session = container('sqlite-backup', self.d.python_image, [('ca', '/ca', True), ('session', '/session', False)],
                             ['python3', '-I', '-c', test_session('headscale/test')])
         session['env'] = [{'name': 'BUCKET', 'value': BACKUP_STORE['bucket']},
                           {'name': 'ACCESS', 'valueFrom': ref('access-key')}, {'name': 'SECRET', 'valueFrom': ref('secret-key')}]
-        reader = container('fetch', self.images['restic'], [('ca', '/ca', True), ('session', '/session', True),
+        reader = container('restic', self.images['restic'], [('ca', '/ca', True), ('session', '/session', True),
                            ('tmp', '/tmp', False), ('backup', '/backup', False)], ['sh', '-ec', 'sleep 900'])
         reader['env'] = [{'name': 'RESTIC_PASSWORD', 'valueFrom': ref('password')},
                          {'name': 'RESTIC_REPOSITORY', 'value': self.repository}, {'name': 'AWS_DEFAULT_REGION', 'value': 'us-east-1'},
                          {'name': 'SSL_CERT_FILE', 'value': '/ca/ca.crt'}, {'name': 'RESTIC_CACHE_DIR', 'value': '/tmp/cache'}]
         self.pod(self.reader, 'fetch', [reader], ['session', 'tmp', 'backup'], [session], reader=True)
-        self.wait_container(self.reader, 'fetch')
+        self.wait_container(self.reader, 'restic')
         command = '. /session/env; exec restic --no-lock "$@"'
         def restic(*args):
-            return self.execute(self.reader, 'fetch', 'sh', '-ec', command, 'restic', *args)
+            return self.execute(self.reader, 'restic', 'sh', '-ec', command, 'restic', *args)
         snapshots = json.loads(restic('snapshots', '--path', '/backup', '--tag', 'scope=headscale', '--json'))
         instant = lambda s: dt.datetime.fromisoformat(re.sub(r'(\.\d{6})\d+', r'\1', s).replace('Z', '+00:00'))
         started = instant(self.job['status']['startTime'])
@@ -432,7 +433,7 @@ class HeadscaleDrill:
         print('Headscale source backup Job UID=' + self.job['metadata']['uid'] + ' snapshot=' + snapshot, flush=True)
         included = [arg for filename in (*STATE_FILES, 'manifest.json') for arg in ('--include', '/backup/' + filename)]
         restic('restore', snapshot, '--verify', '--quiet', '--target', '/', *included)
-        result = self.pack(self.reader, 'fetch')
+        result = self.pack(self.reader, 'restic')
         self.remove(VPN, 'Pod', self.reader)
         self.remove(VPN, 'NetworkPolicy', self.reader)
         return result
