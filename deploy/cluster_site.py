@@ -143,6 +143,23 @@ def validate(config):
         if any(block.overlaps(other) for other in access_blocks[index + 1:]):
             invalid.append('site.accessNetwork (stage blocks must not overlap)')
             break
+    # Optional site-reserved ranges (e.g. host Docker pools) that custom
+    # attached networks must never overlap; canonical, mutually disjoint and
+    # disjoint from the access-network blocks.
+    reserved = _value(config, 'site.reservedCidrs')
+    if reserved is not None:
+        try:
+            if not isinstance(reserved, list):
+                raise ValueError
+            networks = [ipaddress.ip_network(str(cidr)) for cidr in reserved]
+            if any(a.version == b.version and a.overlaps(b)
+                   for index, a in enumerate(networks) for b in networks[index + 1:]):
+                raise ValueError
+            if any(net.version == block.version and net.overlaps(block)
+                   for net in networks for block in access_blocks):
+                raise ValueError
+        except ValueError:
+            invalid.append('site.reservedCidrs (list of disjoint CIDRs, disjoint from site.accessNetwork)')
     upstream = _value(config, 'site.dockerUpstream')
     if upstream is not None and not str(upstream).startswith('https://'):
         invalid.append('site.dockerUpstream (https URL)')
@@ -221,6 +238,7 @@ class Site:
         self.keycloak = site['keycloak']
         self.identity_url = 'https://' + self.keycloak
         self.node_cidrs = [str(cidr) for cidr in site['nodeCidrs']]
+        self.reserved_cidrs = [str(ipaddress.ip_network(cidr)) for cidr in site.get('reservedCidrs') or []]
         self.egress_probe_url = site['egressProbeUrl']
         proxy = site.get('egressProxy')
         self.egress_proxy = (proxy['host'], proxy['port']) if proxy else None

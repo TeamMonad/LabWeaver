@@ -420,6 +420,7 @@ mod tests {
             pod_cidrs: vec!["10.0.0.0/16".into()],
             service_cidrs: vec!["10.96.0.0/12".into()],
             node_cidrs: vec!["192.168.1.10/32".into()],
+            reserved_cidrs: vec![],
             dns_namespace: "kube-system".into(),
             dns_service: "kube-dns".into(),
         }

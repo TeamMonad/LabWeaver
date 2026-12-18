@@ -34,6 +34,7 @@ pub fn protected(facts: &ClusterNetworkFacts) -> Vec<String> {
         .iter()
         .chain(&facts.service_cidrs)
         .chain(&facts.node_cidrs)
+        .chain(&facts.reserved_cidrs)
         .cloned()
         .collect()
 }
@@ -1058,6 +1059,80 @@ mod guest_access {
             assert_eq!(got, valid.then_some((project, resource, IpAddr::from([172,16,192,40]))));
             assert_eq!(access_address(Stage::Prod, &pod, &expected), None);
         }
+        Ok(())
+    }
+
+    fn reserved_facts() -> network::ClusterNetworkFacts {
+        network::ClusterNetworkFacts {
+            pod_cidrs: vec!["198.51.200.0/24".into()],
+            service_cidrs: vec!["198.51.201.0/24".into()],
+            node_cidrs: vec!["198.51.202.1/32".into()],
+            reserved_cidrs: vec!["198.51.100.0/24".into()],
+            dns_namespace: "kube-system".into(),
+            dns_service: "kube-dns".into(),
+        }
+    }
+
+    fn reserved_candidate(cidr: &str, routes: Vec<an::Route>) -> Result<an::Network, CoreError> {
+        Ok(an::Network {
+            id: Uuid::from_u128(9),
+            project_id: Uuid::from_u128(5),
+            cluster_id: Uuid::from_u128(6),
+            cidr: cidr.into(),
+            gateway: an::first_usable(cidr)?,
+            dns: vec![],
+            egress: false,
+            routes,
+        })
+    }
+
+    #[test]
+    fn reserved_cidrs_reject_equal_inside_and_containing_candidates() -> Result<(), CoreError> {
+        let protected = protected(&reserved_facts());
+        assert!(protected.iter().any(|cidr| cidr == "198.51.100.0/24"));
+        for cidr in [
+            "198.51.100.0/24",
+            "198.51.100.128/25",
+            "198.51.100.0/23",
+            "198.51.96.0/19",
+        ] {
+            let candidate = reserved_candidate(cidr, vec![])?;
+            assert!(
+                an::compile(Stage::Dev, &candidate, &[], &BTreeMap::new(), &protected).is_err(),
+                "{cidr} overlaps the reserved range"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_cidrs_allow_disjoint_candidates_and_reject_reserved_routes() -> Result<(), CoreError>
+    {
+        let protected = protected(&reserved_facts());
+        for cidr in ["198.51.101.0/24", "198.51.99.0/24"] {
+            let candidate = reserved_candidate(cidr, vec![])?;
+            an::compile(Stage::Dev, &candidate, &[], &BTreeMap::new(), &protected)?;
+        }
+        let gateway: IpAddr = "198.51.101.2".parse().expect("valid IPv4");
+        let routed = reserved_candidate(
+            "198.51.101.0/24",
+            vec![an::Route {
+                destination: "198.51.100.0/24".into(),
+                gateway,
+            }],
+        )?;
+        assert!(
+            an::compile(Stage::Dev, &routed, &[], &BTreeMap::new(), &protected).is_err(),
+            "route into the reserved range"
+        );
+        let routed = reserved_candidate(
+            "198.51.101.0/24",
+            vec![an::Route {
+                destination: "198.51.102.0/24".into(),
+                gateway,
+            }],
+        )?;
+        an::compile(Stage::Dev, &routed, &[], &BTreeMap::new(), &protected)?;
         Ok(())
     }
 }
