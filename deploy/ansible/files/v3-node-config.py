@@ -102,11 +102,12 @@ if action == 'verify-registry-proxy':
         raise SystemExit('STOP: active CRI environment still lacks the Harbor bypass')
     print(json.dumps({key: active[key] for key in ('NO_PROXY', 'no_proxy')}))
 elif action in ('runtime', 'verify-runtime'):
-    # `runtime [--gpu-node]` is the single writer of the managed drop-in and
-    # the runsc shim config; nvproxy is enabled only on verified GPU nodes.
-    gpu_node = '--gpu-node' in sys.argv[2:]
+    # `runtime` is the single writer of the managed drop-in and the runsc
+    # shim config. The shim config intentionally stays empty: the gVisor GPU
+    # proxy (nvproxy) fails on the P40 and GPU tasks are refused (409), while
+    # GPU containers (runc) and GPU VMs (KubeVirt) never use this handler.
     runsc_config = '/etc/containerd/runsc-labweaver.toml'
-    runsc_content = '[runsc_config]\n' + ('nvproxy = "true"\n' if gpu_node else '')
+    runsc_content = '[runsc_config]\n'
     config_file = Path('/etc/containerd/config.toml')
     effective = tomllib.loads(subprocess.check_output(['containerd', 'config', 'dump'], text=True))
     if effective.get('version') != 4:

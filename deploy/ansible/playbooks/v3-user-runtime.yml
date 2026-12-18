@@ -109,7 +109,7 @@
         mode: '0700'
     - name: Write user/privileged/sandbox handlers and the runsc shim config
       ansible.builtin.command:
-        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'runtime'] + (['--gpu-node'] if v3_runtime_fact.gpu | bool else []) }}"
+        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'runtime'] }}"
       register: v3_runtime_config
       changed_when: "v3_runtime_config.stdout | trim == 'changed'"
     - name: Activate handler changes only through the two-minute preservation gate
@@ -122,7 +122,7 @@
       when: v3_runtime_config.changed
     - name: Verify all LabWeaver handlers in the effective containerd config
       ansible.builtin.command:
-        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'verify-runtime'] + (['--gpu-node'] if v3_runtime_fact.gpu | bool else []) }}"
+        argv: "{{ ['python3', '/var/tmp/lw-v3-node-config.py', 'verify-runtime'] }}"
       changed_when: false
 
 - name: Label verified workers and reconcile RuntimeClasses
