@@ -175,6 +175,18 @@ pub fn router(state: Arc<ApiState>, public_base: &url::Url, issuer: &str) -> Rou
         .with_state(Arc::clone(&state));
     mcp::mount(rest, state, public_base, issuer)
 }
+fn authorize_service_route(route: &str, method: &str, client: &str) -> Result<(), Error> {
+    if route == "/internal/v1/usage" || route.starts_with("/internal/v1/pools") {
+        let experiment_pool = client == "labweaver-experiment"
+            && route == "/internal/v1/pools"
+            && matches!(method, "GET" | "POST");
+        if client != crate::offboard::SUPERVISOR_CLIENT_ID && !experiment_pool {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(())
+}
+
 const SERVICE_ONLY: &[&str] = &[
     "/internal/v1/images/builtin/",
     "/internal/v1/container-profiles/validate",
@@ -183,6 +195,15 @@ const SERVICE_ONLY: &[&str] = &[
     "/internal/v1/pools",
     "/internal/v1/usage",
 ];
+fn service_only_route(route: &str, headers: &HeaderMap) -> Result<bool, Error> {
+    let service_only = SERVICE_ONLY.iter().any(|prefix| route.starts_with(prefix));
+    // Service-only authentication must never silently drop a forwarded caller.
+    if service_only && headers.contains_key(CALLER_TOKEN) {
+        return Err(Error::forbidden());
+    }
+    Ok(service_only)
+}
+
 async fn authenticate(
     State(s): State<Arc<ApiState>>,
     mut request: Request,
@@ -197,9 +218,11 @@ async fn authenticate(
             return Err(Error::forbidden());
         }
     }
-    let service_only = SERVICE_ONLY.iter().any(|prefix| route.starts_with(prefix));
+    let service_only = service_only_route(route, request.headers())?;
     let actor = if service_only {
-        s.identity.authenticate_service(request.headers()).await?
+        let actor = s.identity.authenticate_service(request.headers()).await?;
+        authorize_service_route(route, request.method().as_str(), &actor.client_id)?;
+        actor
     } else {
         s.identity.authenticate(request.headers()).await?
     };
@@ -1459,5 +1482,43 @@ async fn expected_native_fingerprint(
         _ => Err(Error::invalid(
             "Both native preview precondition headers are required",
         )),
+    }
+}
+
+#[cfg(test)]
+mod service_route_tests {
+    use super::{CALLER_TOKEN, HeaderMap, SERVICE_ONLY, authorize_service_route, service_only_route};
+
+    #[test]
+    fn service_only_routes_never_discard_forwarded_callers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CALLER_TOKEN, http::HeaderValue::from_static("forwarded"));
+        for route in SERVICE_ONLY {
+            assert!(service_only_route(route, &headers).is_err());
+            assert!(service_only_route(route, &HeaderMap::new()).unwrap());
+        }
+        assert!(!service_only_route("/api/v1/resources", &headers).unwrap());
+        assert!(!service_only_route("/internal/v1/nodes/{nodeName}/impact", &headers).unwrap());
+    }
+
+    #[test]
+    fn restrict_usage_and_pool_operations_to_expected_clients() {
+        for (method, route, experiment_allowed) in [
+            ("GET", "/internal/v1/usage", false),
+            ("GET", "/internal/v1/pools", true),
+            ("POST", "/internal/v1/pools", true),
+            ("DELETE", "/internal/v1/pools/{id}", false),
+            ("POST", "/internal/v1/pools/reserve-project", false),
+            ("GET", "/internal/v1/pools/{id}/allocation", false),
+        ] {
+            for client in ["labweaver-access-gateway", "labweaver-workspace", "labweaver-sandbox"] {
+                assert!(authorize_service_route(route, method, client).is_err());
+            }
+            assert!(authorize_service_route(route, method, "labweaver-supervisor").is_ok());
+            assert_eq!(
+                authorize_service_route(route, method, "labweaver-experiment").is_ok(),
+                experiment_allowed
+            );
+        }
     }
 }

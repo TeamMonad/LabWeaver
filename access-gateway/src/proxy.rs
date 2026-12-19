@@ -66,11 +66,43 @@ pub async fn upstream_headers(
     .map_err(|_| crate::unavailable())?;
     Ok(headers)
 }
+// Route selection and URL serialization must agree on the path.
+fn validate_public_path(path: &str) -> Result<(), Error> {
+    if !path.starts_with('/')
+        || path == "/internal"
+        || path.starts_with("/internal/")
+        || path.contains('\\')
+        || path.split('/').any(|segment| {
+            // WHATWG URL parsing recognizes both literal and encoded dots.
+            matches!(segment, "." | "..")
+                || segment.eq_ignore_ascii_case("%2e")
+                || segment.eq_ignore_ascii_case(".%2e")
+                || segment.eq_ignore_ascii_case("%2e.")
+                || segment.eq_ignore_ascii_case("%2e%2e")
+        })
+    {
+        return Err(Error::not_found());
+    }
+    Ok(())
+}
+
+fn public_target(origin: &url::Url, uri: &http::Uri) -> Result<url::Url, Error> {
+    validate_public_path(uri.path())?;
+    let mut target = origin.clone();
+    target.set_path(uri.path());
+    if target.path() != uri.path() {
+        return Err(Error::not_found());
+    }
+    target.set_query(uri.query());
+    Ok(target)
+}
+
 pub async fn forward(
     State(app): State<Arc<App>>,
     request: Request<Body>,
 ) -> Result<Response, Error> {
     let path = request.uri().path();
+    validate_public_path(path)?;
     let route = match app.config.route(path) {
         Ok(route) => route,
         Err(error) => {
@@ -95,9 +127,7 @@ pub async fn forward(
     };
     let client = supervisor::ClientIp::of(request.extensions());
     let (parts, body) = request.into_parts();
-    let mut target = route.base_url.clone();
-    target.set_path(parts.uri.path());
-    target.set_query(parts.uri.query());
+    let target = public_target(&route.base_url, &parts.uri)?;
     let headers = if let Some(identity) = &identity {
         upstream_headers(&app, &identity.caller, route, parts.headers).await?
     } else {
@@ -180,9 +210,7 @@ pub async fn forward_web(
     for name in private {
         parts.headers.remove(name);
     }
-    let mut target = origin.clone();
-    target.set_path(parts.uri.path());
-    target.set_query(parts.uri.query());
+    let target = public_target(origin, &parts.uri)?;
     let response = http
         .request(parts.method, target)
         .headers(parts.headers)
@@ -197,4 +225,55 @@ pub async fn forward_web(
     *result.status_mut() = status;
     *result.headers_mut() = headers;
     Ok(result)
+}
+
+#[cfg(test)]
+mod public_path_tests {
+    use super::*;
+
+    #[test]
+    fn reject_ambiguous_and_internal_paths() {
+        let origin = url::Url::parse("https://resource.test/").unwrap();
+        for path in [
+            "/api/v1/resources/../../../internal/v1/usage",
+            "/api/v1/resources/%2E%2e/%2e%2e/%2E%2E/internal/v1/pools",
+            "/api/v1/resources/.%2E/child",
+            "/api/v1/resources/%2e./child",
+            "/api/./v1",
+            "/internal/v1/pools",
+            "/internal",
+        ] {
+            assert!(
+                public_target(&origin, &path.parse().unwrap()).is_err(),
+                "{path}"
+            );
+        }
+        assert!(validate_public_path(r"/api/v1/resources\..\internal").is_err());
+    }
+
+    #[tokio::test]
+    async fn web_fallback_cannot_normalize_into_reserved_routes() {
+        let origin = url::Url::parse("https://web.test/").unwrap();
+        for path in ["/internal/v1/usage", "/assets/%2e%2e/internal/v1/pools"] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let error = forward_web(&reqwest::Client::new(), &origin, request)
+                .await
+                .unwrap_err();
+            use axum::response::IntoResponse;
+            assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[test]
+    fn preserve_public_path_and_query() {
+        let origin = url::Url::parse("https://resource.test/").unwrap();
+        for path in [
+            "/.well-known/oauth-protected-resource",
+            "/api/v1/resources/file%2Etxt?name=../a",
+            "/api/v1/resources/%E4%B8%AD",
+        ] {
+            let target = public_target(&origin, &path.parse().unwrap()).unwrap();
+            assert_eq!(&target[url::Position::BeforePath..], path);
+        }
+    }
 }
