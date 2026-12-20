@@ -605,6 +605,7 @@ describe('ExperimentDetailView', () => {
       await vi.advanceTimersByTimeAsync(2100)
       await flushPromises()
       expect(wrapper.get('[data-testid="assignment-workspace"]').attributes('data-to')).toContain(ASSIGNMENT)
+      sdk.experimentGradebook.mockResolvedValue(page([{ ...grade, released: true }]))
       await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
       await flushPromises()
       expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('8')
@@ -701,9 +702,13 @@ describe('ExperimentDetailView', () => {
 
   it('uses the authoritative total and leaves only released grades visible to students', async () => {
     meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    // Landing on "我的作业" loads grades once for the status summary; opening
+    // the gradebook reloads, and the manual refresh gets the released total.
     sdk.experimentGradebook.mockResolvedValueOnce(page([{ ...grade, score: null, manual: null }]))
+      .mockResolvedValueOnce(page([{ ...grade, score: null, manual: null }]))
       .mockResolvedValueOnce(page([{ ...grade, released: true, manual: '3', score: { earned: '11', max: '20' } }]))
     const wrapper = await mountDetail(false)
+    expect(wrapper.get('[data-testid="student-grade-status"]').text()).toContain('待发布')
     await wrapper.get('[data-testid="experiment-tab-gradebook"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('成绩未发布')
@@ -713,6 +718,67 @@ describe('ExperimentDetailView', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('11 / 20')
     expect(wrapper.text()).toContain('其中人工评分项：3')
+    wrapper.unmount()
+  })
+
+  it('lands a student on the version they already have work on and links straight to their grades', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    const newer = { ...release, id: 'rel-new', version: 3, snapshot: { ...release.snapshot, title: '第三次实验', instructions: '新版说明' } }
+    const older = { ...release, id: 'rel-old', version: 2, snapshot: { ...release.snapshot, title: '第二次实验', instructions: '旧版说明' } }
+    const oldAssignment = { ...assignment, id: 'old-assignment', releaseId: 'rel-old' }
+    const releasedGrade = page([{ ...grade, assignmentId: 'old-assignment', released: true }])
+    sdk.experimentListReleases.mockResolvedValueOnce(page([newer, older]))
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([oldAssignment]))
+    sdk.experimentGradebook.mockResolvedValueOnce(releasedGrade)
+    const wrapper = await mountDetail(false)
+    expect(wrapper.text()).not.toContain('还没有作业')
+    expect(wrapper.text()).toContain('旧版说明')
+    expect((wrapper.get('[data-testid="assignment-version"]').element as HTMLSelectElement).value).toBe('rel-old')
+    const status = wrapper.get('[data-testid="student-grade-status"]')
+    expect(status.text()).toContain('已发布')
+    expect(status.text()).toContain('8 / 10')
+    expect(wrapper.find('[data-testid="assignment-create-open"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="assignment-version"]').setValue('rel-new')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="student-grade-status"]').text()).toContain('未提交')
+    expect(wrapper.get('[data-testid="student-grade-status"]').text()).not.toContain('8 / 10')
+    expect(wrapper.text()).toContain('当前版本还没有你的作业')
+    sdk.experimentGradebook.mockResolvedValue(releasedGrade)
+    await wrapper.get('[data-testid="student-gradebook-open"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="gradebook-total"]').text()).toContain('8')
+    await wrapper.get('[data-testid="experiment-tab-assignments"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="student-submissions-open"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="experiment-tab-submissions"]').classes()).toContain('active')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['未提交', { ...grade, score: null, manual: null, attemptId: null, submissionId: null }],
+    ['待发布', { ...grade }],
+    ['正在评测', { ...grade, pending: true, score: null, attemptId: null }],
+  ])('shows the accurate student grade status (%s) without leaking an unreleased score', async (label, gradeRow) => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentGradebook.mockResolvedValueOnce(page([gradeRow]))
+    const wrapper = await mountDetail(false)
+    const status = wrapper.get('[data-testid="student-grade-status"]')
+    expect(status.text()).toContain(label)
+    if (label === '待发布') expect(status.text()).not.toContain('8 / 10')
+    wrapper.unmount()
+  })
+
+  it('shows unsubmitted with direct grade links when a student has no assignment yet', async () => {
+    meState.value.data = { ...meState.value.data, subject: 'outsider', roles: [] }
+    sdk.experimentListAssignments.mockResolvedValueOnce(page([]))
+    sdk.experimentGradebook.mockResolvedValueOnce(page([]))
+    const wrapper = await mountDetail(false)
+    expect(wrapper.get('[data-testid="student-grade-status"]').text()).toContain('未提交')
+    expect(wrapper.text()).toContain('还没有作业')
+    expect(wrapper.find('[data-testid="assignment-create-open"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="student-gradebook-open"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="student-submissions-open"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

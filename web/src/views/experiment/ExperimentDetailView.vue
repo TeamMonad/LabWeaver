@@ -8,7 +8,7 @@
       </div>
       <p v-if="course?.archivedAt">本课程已归档，仅可查看历史记录。</p>
       <p v-else-if="isAssistant" data-testid="assistant-scope">{{ canReview ? '助教视图：仅显示所负责班级的学生和组员全部在这些班级内的小组。导出的成绩也只包含负责范围。' : '你尚未分配班级。教师分班后，请刷新实验和权限。' }}</p>
-      <p v-else-if="context.kind === 'success'">{{ staff ? '管理实验版本与学生作业，在提交记录中查看评测和申诉。' : '选择实验版本，开始作业。在工作区保存文件并提交后，可在此查看评测与成绩。' }}</p>
+      <p v-else-if="context.kind === 'success'">{{ staff ? '管理实验版本与学生作业，在提交记录中查看评测和申诉。' : '在「我的作业」查看本版本状态，并直达「我的成绩」和「提交与评测」。' }}</p>
     </header>
     <AsyncStateView :state="context" @retry="load">
       <template #success>
@@ -36,7 +36,7 @@
           </section>
           <template v-else-if="tab === 'assignments' && !restricted">
             <p v-if="versions.kind === 'empty'" role="status">还没有发布的实验版本，请等待教师发布。</p>
-            <AssignmentsPanel v-else-if="releases.length" :experiment="experiment" :releases="releases" :staff="staff" :assistant="isAssistant" :archived="archived" :students="students" />
+            <AssignmentsPanel v-else-if="releases.length" :key="experiment.id" :experiment="experiment" :releases="releases" :staff="staff" :assistant="isAssistant" :archived="archived" :students="students" :grades="grades" @grades="loadGrades" @open-gradebook="tab = 'gradebook'" @open-submissions="tab = 'submissions'" />
           </template>
           <ExtensionsPanel v-else-if="tab === 'extensions' && teacher && course" :experiment-id="experiment.id" :course-id="course.id" :releases="releases" :students="students" :archived="archived" />
           <SubmissionsPanel v-else-if="tab === 'submissions' && !restricted" :experiment-id="experiment.id" :staff="staff" :archived="archived" :releases="releases" :grades="grades" @grades="loadGrades" @work="tab = 'assignments'" />
@@ -137,7 +137,7 @@ async function load(recovering = false) {
     if (restricted.value) tab.value = 'releases'
     else if (recovering) tab.value = ''
     else if (route.query.tab === 'gradebook') tab.value = 'gradebook'
-    else if (route.query.submission) tab.value = 'submissions'
+    else if (route.query.tab === 'submissions' || route.query.submission) tab.value = 'submissions'
     else tab.value = staff.value ? 'releases' : 'assignments'
     context.value = { kind: 'success', data: result.data }
   } catch (error) {
@@ -183,7 +183,11 @@ onScopeChanged(load)
 watch(experimentId, () => load(), { immediate: true })
 watch(tab, value => {
   notice.value = ''
-  if (value === 'gradebook' && !restricted.value) void loadGrades()
+  if (restricted.value) return
+  // Students land on "我的作业": load their own grades there so the status
+  // summary is accurate without an extra hop. Landing directly on a specific
+  // submission keeps the existing submissions-driven refresh instead.
+  if (value === 'gradebook' || (value === 'assignments' && !staff.value)) void loadGrades()
 })
 </script>
 <style scoped>

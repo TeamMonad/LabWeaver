@@ -33,9 +33,21 @@
       >CLI 下载</a>
     </div>
     <p class="hint">
-      文件不含凭据。在本机将 <code>tokenFile</code> 填为个人访问令牌文件的绝对路径，两份文件均设为 <code>0600</code>。
-      运行 <code>lw pi --config /绝对路径/workspace.json</code>。
+      能做：查已绑定工作区的资源与状态、提交批量任务，提交前先核对项目和工作区。
+      不能做：平台扩展不能直接读取远程工作区文件，也不能替你操作容器终端——交互命令请自己打开容器终端。
     </p>
+    <details class="local-pi-details">
+      <summary>本机配置与安全说明</summary>
+      <ol class="local-pi-steps hint">
+        <li>下载 <code>workspace.json</code> 保存到本机私有目录，它不含凭据。</li>
+        <li>把个人访问令牌单独存入本机文件并设 <code>0600</code>，<code>tokenFile</code> 只填该文件的绝对路径。</li>
+        <li>运行 <code>lw pi --config /绝对路径/workspace.json</code>，先列资源核对后再提交任务。</li>
+      </ol>
+      <p class="hint">
+        安全：模型密钥只放本机原生 pi 私有配置，令牌不要粘贴到工作区、容器或对话。
+        发布工件时在对话中说清资源和文件路径，内容不会读进对话；具体工具见手册。
+      </p>
+    </details>
   </div>
   <h3>浏览器托管会话</h3>
   <div class="pi-header">
@@ -463,6 +475,8 @@ function onDone(snapshot: StatusSnapshot) {
 h3 { font: var(--md-sys-title-small); }
 .local-pi { display: grid; gap: var(--space-2); padding-block-end: var(--space-3); border-bottom: 1px solid var(--md-sys-color-outline-variant); overflow-wrap: anywhere; }
 .hint, .session-id { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.local-pi-details summary { width: fit-content; cursor: pointer; color: var(--md-sys-color-primary); font: var(--md-sys-body-small); }
+.local-pi-steps { margin-block: var(--space-2) 0; padding-inline-start: var(--space-4); display: grid; gap: var(--space-1); }
 .session-id { display: block; font-family: var(--md-sys-font-family-mono); overflow-wrap: anywhere; }
 .pi-terminal { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 </style>

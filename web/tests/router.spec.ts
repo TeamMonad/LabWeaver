@@ -50,6 +50,16 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('home')
   })
 
+  // The static downloads directory sits under the same prefix, so the web
+  // server serves the portal entry for both spellings; each must land on the
+  // downloads page itself, never the not-found page behind a bare 200.
+  it.each(['/downloads', '/downloads/'])('resolves the CLI downloads entry %s to the downloads page', (path) => {
+    const resolved = router.resolve(path)
+    expect(resolved.name).not.toBe('not-found')
+    expect(resolved.matched.map((route) => route.path)).toContain('/downloads')
+    expect(resolved.meta).toMatchObject({ scenario: 'account', title: 'CLI 下载', requiresAuth: true })
+  })
+
   it.each(['/teacher', '/student', '/researcher', '/admin', '/notifications'])('has no page for the retired route %s', async (path) => {
     await router.push(path)
     expect(router.currentRoute.value.name).toBe('not-found')

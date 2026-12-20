@@ -52,15 +52,24 @@
             v-if="releasedId"
             role="status"
           >
-            共享卷 <code>{{ releasedId }}</code> 的释放操作已完成。
+            共享卷 <code>{{ releasedId }}</code> 的释放操作已完成，该卷已释放，不再因保留而继续计费。
           </p>
           <template v-if="retainedBinding">
-            <p>
-              删除工作区不会自动释放 <code>project-work</code>，存储可能继续计费。
-              此卷的 <code>/workspace</code> 由同项目、同集群的工作区共享。请先备份并与项目成员确认；其他工作区仍在使用时不能释放。
+            <p role="status">
+              <strong>共享卷尚未释放，可能继续计费。</strong>
+              请先备份并确认无其他工作区占用，再在本页「释放共享卷…」输入完整 ID 释放。
+            </p>
+            <p
+              v-if="releaseConflict"
+              class="ws-form-error"
+              role="alert"
+              data-testid="ws-release-conflict"
+            >
+              {{ releaseConflict }}
             </p>
             <p>
               共享卷 ID：<code>{{ retainedBinding.resourceId }}</code>
+              <CopyButton :text="retainedBinding.resourceId" label="复制 ID" aria-label="复制共享卷 ID" />
               <span v-if="retainedVolume"> · 状态：{{ resourceStateLabel(retainedVolume) }}</span>
             </p>
             <p
@@ -83,12 +92,38 @@
                 释放共享卷…
               </button>
             </div>
-            <p
-              v-else
-              class="hint"
-            >
-              仅可释放已核实且状态为运行中或失败的共享卷。请查看下方资源状态，稍后点「刷新状态」。
-            </p>
+            <template v-else-if="retainedMember?.resource && !['ready', 'failed'].includes(retainedMember.resource.status)">
+              <p class="hint">
+                当前共享卷状态：{{ resourceStateLabel(retainedMember.resource) }}。
+                <template v-if="retainedMember.resource.status === 'deleting'">共享卷正在释放，稍后点「刷新状态」核对结果。</template>
+                <template v-else>仅运行中或失败的共享卷可释放，请稍后点「刷新状态」。</template>
+              </p>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="outlined-button small"
+                  :disabled="releaseBusy || !!operation"
+                  data-testid="ws-release-refresh"
+                  @click="refreshDeleted"
+                >
+                  刷新状态
+                </button>
+              </div>
+            </template>
+            <template v-else>
+              <p class="hint">未能核实共享卷状态，暂时不能释放。请点「刷新状态」重试；核实前不要到「资源」页直接删除该卷。</p>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="outlined-button small"
+                  :disabled="releaseBusy || !!operation"
+                  data-testid="ws-release-refresh"
+                  @click="refreshDeleted"
+                >
+                  刷新状态
+                </button>
+              </div>
+            </template>
           </template>
           <p v-else-if="!releasedId">
             此工作区已无保留的项目共享卷绑定。
@@ -246,7 +281,21 @@
     </FormDialog>
 
     <FormDialog :open="deleteOpen" title="删除工作区" :busy="deleteBusy" data-testid="ws-delete-dialog" @close="deleteOpen = false">
-      <p>删除工作区不可恢复。按模板策略保留的资源和项目共享卷不会自动删除，仍可能计费。请先备份，再确认删除。</p>
+      <p>删除工作区不可恢复。请先备份，再确认删除。</p>
+      <div v-if="retainedBindings.length > 0" data-testid="ws-delete-retained">
+        <p>以下资源按模板策略保留，不会随工作区删除，仍可能继续计费：</p>
+        <ul>
+          <li v-for="binding in retainedBindings" :key="`${binding.logicalName}:${binding.resourceId}`">
+            <code>{{ binding.logicalName }}</code> · <code>{{ binding.resourceId }}</code>
+            <template v-if="binding.shared && binding.logicalName === 'project-work'"> — 项目共享卷，删除工作区不会自动释放</template>
+          </li>
+        </ul>
+        <p v-if="retainedBinding">
+          删除完成后请留在本页，在「项目共享卷」区点「释放共享卷…」并输入完整共享卷 ID 才能释放；不要到「资源」页直接删除该卷。
+          释放共享卷会永久删除共享的 <code>/workspace</code> 文件，请先备份，并确认其他工作区不再占用。
+        </p>
+      </div>
+      <p v-else>按模板策略保留的资源和项目共享卷不会自动删除，仍可能计费。</p>
       <label class="ws-field">
         <span class="ws-field-label">输入工作区名称以确认</span>
         <input v-model.trim="deleteConfirmName" class="text-input" :placeholder="workspaceName ?? ''" data-testid="ws-delete-name" />
@@ -375,6 +424,7 @@ import {
 } from '@labweaver/client-sdk'
 import type { Resource, ResourceResult, TemplateVersion, UpgradePreview, Workspace } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
+import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
@@ -451,9 +501,18 @@ const releaseTarget = ref<string | null>(null)
 const releaseConfirm = ref('')
 const releaseBusy = ref(false)
 const releasedId = ref<string | null>(null)
+const releaseConflict = ref<string | null>(null)
+const retainedBindings = computed(() => workspace.value.kind === 'success'
+  ? workspace.value.data.resources.filter((binding) => binding.deletePolicy === 'retain')
+  : [])
 const retainedBinding = computed(() => workspace.value.kind === 'success'
   ? workspace.value.data.resources.find((binding) => binding.shared && binding.deletePolicy === 'retain' && binding.logicalName === 'project-work')
   : undefined)
+const retainedMember = computed(() => {
+  const binding = retainedBinding.value
+  if (!binding || members.value.kind !== 'success') return null
+  return members.value.data.find((row) => row.binding.resourceId === binding.resourceId) ?? null
+})
 const retainedVolume = computed(() => {
   const binding = retainedBinding.value
   if (!binding || workspace.value.kind !== 'success' || members.value.kind !== 'success') return null
@@ -698,10 +757,12 @@ async function runDelete() {
 }
 function refreshDeleted() {
   actionDiagnostic.value = null
+  releaseConflict.value = null
   failedResults.value = []
   void load()
 }
 function openRelease() {
+  releaseConflict.value = null
   releaseConfirm.value = ''
   releaseTarget.value = releasableId.value
 }
@@ -726,6 +787,7 @@ async function releaseVolume() {
       actionDiagnostic.value = makeDiagnostic('WORKSPACE_RELEASE_UNCONFIRMED', '无法核对释放操作。请刷新状态，不要重复提交。')
       return
     }
+    releaseConflict.value = null
     operation.value = { label: '释放共享卷', statusUrl, release: { resourceId, operationId } }
   } catch (cause) {
     if (current !== scope) return
@@ -734,6 +796,7 @@ async function releaseVolume() {
     if (problem?.status === 409) {
       diagnostic.message = '共享卷可能仍被其他工作区占用，或正在释放。请核对项目中其他工作区的状态。'
       diagnostic.nextStep = '请与项目成员确认，待不再占用后刷新状态，再决定是否释放。'
+      releaseConflict.value = '共享卷可能仍被其他工作区占用，或正在释放，尚未释放。确认不再占用后点「刷新状态」再试，不要反复提交。'
     }
     diagnostic.retryable = false
     actionDiagnostic.value = diagnostic
@@ -783,6 +846,7 @@ watch([workspaceId, activeProject, sessionEpoch], () => {
   releaseTarget.value = null
   releaseBusy.value = false
   releasedId.value = null
+  releaseConflict.value = null
   workspace.value = { kind: 'idle' }
   upgradeOpen.value = false
   deleteOpen.value = false

@@ -2,6 +2,8 @@
   <div class="lw-page">
     <header class="lw-page-header">
       <RouterLink :to="`/experiments/experiments/${experimentId}`">返回实验</RouterLink>
+      <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看我的成绩</RouterLink>
+      <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'submissions' } }">查看提交与评测</RouterLink>
       <h1>作业工作区</h1>
       <p v-if="release">v{{ release.version }} · {{ release.snapshot.title }} · 截止 {{ formatTimestamp(release.snapshot.dueAt) }}</p>
     </header>
@@ -14,7 +16,6 @@
       <progress v-if="waiting" aria-label="等待工作区" />
       <div class="lw-actions">
         <RouterLink v-if="stopped && assignment?.workspaceId" class="outlined-button" :to="{ path: `/workspaces/${assignment.workspaceId}`, query: { projectId: assignment.projectId } }" data-testid="assignment-stopped">查看工作区详情</RouterLink>
-        <RouterLink v-if="history && release && courseId" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看我的成绩</RouterLink>
         <button type="button" class="text-button" :disabled="loading" @click="load">刷新状态</button>
       </div>
       <p v-if="history && release" class="lw-hint">返回实验，在「提交与评测」查看历史记录。如需继续操作，请在「我的作业」核对 v{{ release.version }} 的最新状态。</p>

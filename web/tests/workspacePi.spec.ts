@@ -99,6 +99,26 @@ describe('native pi workspace sessions', () => {
     expect(sdk.createWorkspacePiSession).not.toHaveBeenCalled()
   })
 
+  it('keeps local pi limits visible and puts setup behind a working disclosure with real links', async () => {
+    const view = await mountDetail()
+    const details = view.get('.local-pi-details')
+    const element = details.element as HTMLDetailsElement
+    expect(element.open).toBe(false)
+    expect(details.findAll('ol li').length).toBeGreaterThanOrEqual(3)
+    expect(view.get('.local-pi-details summary').text()).toBe('本机配置与安全说明')
+    await view.get('.local-pi-details summary').trigger('click')
+    expect(element.open).toBe(true)
+    const links = view.findAll('a')
+    const help = links.find((link) => link.text() === '本机配置步骤')
+    expect(help?.attributes('href')).toBe('/help/research#workspace-pi')
+    expect(help?.attributes('target')).toBe('_blank')
+    expect(help?.attributes('rel')).toContain('noopener')
+    const downloads = links.find((link) => link.text() === 'CLI 下载')
+    expect(downloads?.attributes('href')).toBe('/downloads')
+    expect(view.text()).not.toContain('lw_task_create')
+    expect(view.text()).not.toContain('lw_artifact_publish')
+  })
+
   it('waits for the accepted operation and connects using only the interactive session handoff', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     sdk.listWorkspacePiSessions.mockResolvedValue(ok({ items: [], nextCursor: null }))

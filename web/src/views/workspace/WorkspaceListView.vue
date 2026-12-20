@@ -36,6 +36,15 @@
               </template>
               <template #status="{ row }">
                 <GcpStatusPill :state="row.status" :label="workspaceStateLabel(row.status)" size="sm" :tone="workspaceStatusTone(row.status)" />
+                <RouterLink
+                  v-if="releasePending(row)"
+                  class="hint ws-release-pending"
+                  :to="detailLink(row)"
+                  :data-testid="`ws-release-pending-${row.id}`"
+                  @click.stop
+                >
+                  共享卷未释放，可能继续计费 — {{ canWrite ? '去释放共享卷' : '查看共享卷' }}
+                </RouterLink>
               </template>
               <template #members="{ row }">{{ memberCount(row) }}</template>
               <template #template="{ row }">{{ workspaceTemplateLabel(row, templateVersions) }}</template>
@@ -92,7 +101,7 @@
             </label>
           </fieldset>
         </template>
-        <p class="hint">共享目录 /workspace：{{ sharedDirectoryLabel(selected ?? {}) }}。同项目、同集群复用，删除工作区后仍保留。请核对项目配额与余额。</p>
+        <p class="hint">共享目录 /workspace：{{ sharedDirectoryLabel(selected ?? {}) }}。同项目、同集群复用，删除工作区后仍保留，并可能继续计费；删除后可在已删除工作区详情的「项目共享卷」区输入共享卷 ID 释放。请核对项目配额与余额。</p>
         <DiagnosticBanner v-if="submitDiagnostic" :diagnostic="submitDiagnostic" :retryable="false" />
         <div class="ws-form-actions">
           <button type="button" class="text-button" :disabled="submitting" @click="closeCreate">取消</button>
@@ -180,6 +189,10 @@ function memberCount(workspace: Workspace) {
 }
 function detailLink(workspace: Pick<Workspace, 'id' | 'projectId'>) {
   return { path: `/workspaces/${workspace.id}`, query: { projectId: workspace.projectId } }
+}
+function releasePending(workspace: Workspace) {
+  return workspace.status === 'deleted'
+    && workspace.resources.some((binding) => binding.shared && binding.deletePolicy === 'retain' && binding.logicalName === 'project-work')
 }
 function open(workspace: Workspace) {
   void router.push(detailLink(workspace))
@@ -345,5 +358,6 @@ fieldset { padding: var(--space-2); border: 1px solid var(--md-sys-color-outline
 .machines { padding-inline-start: var(--space-4); }
 .ws-form-error { color: var(--md-sys-color-error); font: var(--md-sys-body-small); }
 .ws-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.ws-release-pending { display: block; overflow-wrap: anywhere; }
 @media (pointer: coarse) { button, .text-input { min-block-size: 3rem; font-size: 1rem; } }
 </style>
