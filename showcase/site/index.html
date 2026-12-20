@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LabWeaver · 从课堂到科研</title>
+  <meta name="description" content="LabWeaver 把课堂实验、操作系统、网络、GPU 训练和研究助手放进同一个平台。这里是五个真实场景的影片、结果、跟做教程与代码下载。">
+  <meta name="theme-color" content="#0A1E3C">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="LabWeaver · 从课堂到科研">
+  <meta property="og:description" content="五个真实场景：课堂评测、xv6、静态路由、GPU 训练、研究助手。附实测结果、跟做教程与代码下载。">
+  <meta property="og:image" content="media/story.jpg">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%230A1E3C'/%3E%3Cpath d='M24 6 39 14.5v19L24 42 9 33.5v-19z' fill='none' stroke='%236FE7C3' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M15 19l9 10 9-10M15 28l9 9 9-9' fill='none' stroke='%236FE7C3' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preload" as="image" href="media/story.jpg" fetchpriority="high">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js')</script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <header class="site-header">
+    <a class="brand" href="#top">
+      <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path d="M24 5 40 14v20L24 43 8 34V14z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M15 18.5l9 10 9-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M15 28.5l9 9 9-9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+      </svg>
+      <span class="brand-name">LabWeaver</span>
+    </a>
+    <nav class="site-nav" aria-label="主导航">
+      <ul>
+        <li><a href="#timeline">一天</a></li>
+        <li><a href="#scenes">五个场景</a></li>
+        <li><a href="#scale">百人实测</a></li>
+        <li><a href="#sources">数据说明</a></li>
+        <li><a href="#feedback">反馈体验</a></li>
+      </ul>
+    </nav>
+    <a class="header-cta" href="https://portal.labweaver.2018wzh.top/">进入控制台</a>
+  </header>
+
+  <main id="main">
+    <!-- ================= 首屏 ================= -->
+    <section class="hero ink" id="top" aria-labelledby="hero-title">
+      <svg class="hero-weave" viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+        <g fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M-60 420 240 120 540 420 840 120 1140 420 1440 120"/>
+          <path d="M-60 540 240 240 540 540 840 240 1140 540 1440 240" opacity=".55"/>
+          <path d="M-60 300 240 0 540 300 840 0 1140 300 1440 0" opacity=".3"/>
+        </g>
+      </svg>
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+        <p class="eyebrow">LabWeaver · 教学与科研计算平台</p>
+        <h1 id="hero-title"><span class="line">从课堂</span><span class="line accent">到科研</span></h1>
+        <p class="lede">看学生改对一道题、让三台虚拟机互通，再用 GPU 训练手写数字分类器。每个案例都附有源码、步骤和实测结果。</p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#film">观看主片</a>
+          <a class="btn ghost" href="https://portal.labweaver.2018wzh.top/">进入控制台</a>
+          <a class="btn text" href="#scenes">直接看五个场景</a>
+        </div>
+        <dl class="hero-facts">
+          <div><dt>场景</dt><dd>5 个</dd></div>
+          <div><dt>主片</dt><dd>2 分 26 秒</dd></div>
+          <div><dt>百人实测</dt><dd>100 个账号全部就绪</dd></div>
+          <div><dt>同时运行峰值</dt><dd>43</dd></div>
+        </dl>
+        </div>
+
+        <figure class="film" id="film">
+        <video id="story-video" controls playsinline preload="metadata" width="1920" height="1080" poster="media/story.jpg" aria-details="story-transcript">
+          <source src="media/story.mp4?v=5149a7ccbb71" type="video/mp4">
+          <track kind="captions" src="media/story.vtt" srclang="zh" label="中文字幕" default>
+          <p>你的浏览器不能播放这段视频。可以直接下载 <a href="media/story.mp4?v=5149a7ccbb71">主片 MP4</a>，或阅读下面的字幕全文。</p>
+        </video>
+        <figcaption>
+          <span>主片《从课堂到科研》，2 分 26 秒：五个场景按一天顺序串起来。</span>
+          <span class="tag">演示账号 · 传感器数据为合成 · 手写数字来自公开数据集</span>
+        </figcaption>
+        <details class="transcript" id="story-transcript">
+          <summary>字幕全文</summary>
+          <ol>
+            <li><span class="tc">00:00</span>打开浏览器，实验就能开始。</li>
+            <li><span class="tc">00:04</span>上课前，邀请发到班群，学生点开链接、同意加入，就进了课程。</li>
+            <li><span class="tc">00:12</span>课程页里实验已经列好，不用再四处找入口。</li>
+            <li><span class="tc">00:18</span>两整数求和，只交 main.cpp，先在终端跑自测，过了再提交。</li>
+            <li><span class="tc">00:26</span>第一次交错留下 0 分，改对后得到 100 分，两次记录都在。</li>
+            <li><span class="tc">00:34</span>改 student.c 里的一行，再编译内核和文件系统。</li>
+            <li><span class="tc">00:40</span>进入 QEMU，敲下 student，屏幕回出规定的那句 hello，逐字对上。</li>
+            <li><span class="tc">00:47</span>在 client 上加一条静态路由，把流量指向 router，再查路由表确认生效。</li>
+            <li><span class="tc">00:56</span>平台只读核验实际配置，对了给满分；证据对不上，转人工复核。</li>
+            <li><span class="tc">01:05</span>先查设备：屏幕打出 Tesla P40，确认算力到位。</li>
+            <li><span class="tc">01:12</span>训练跑完 30 轮，359 个样本答对 355 个，结果文件下载下来逐项核对。</li>
+            <li><span class="tc">01:25</span>pi 先草拟脚本并在本机自测，操作者审完、独立核对均值，才送容器执行。</li>
+            <li><span class="tc">01:35</span>报告写明：7 月最暖 15.51°C，1 月最冷 10.42°C；异常未检出，不硬凑结论。</li>
+            <li><span class="tc">01:48</span>晚上十点，回到课程和工作区，成果文件都在，下载下来与当时输出对一遍。</li>
+            <li><span class="tc">01:58</span>一次规模实测：100 个独立账号全部就绪，同一时刻最多 43 个在运行，57 个排队——不是一百人同时运行。</li>
+            <li><span class="tc">02:14</span>打开官网亲手试一次。传感演示数据为合成，手写数字来自公开数据集，身份均为演示账号。</li>
+          </ol>
+        </details>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ================= 一天时间轴 ================= -->
+    <section class="timeline" id="timeline" aria-labelledby="timeline-title">
+      <div class="wrap">
+        <p class="section-kicker">一天</p>
+        <h2 id="timeline-title">从上课前到晚上十点</h2>
+        <p class="section-note">时间码是主片里的位置，点「看这一段」会从主片对应位置播放。除「上课前」和「晚上十点」外，其余是影片中的活动顺序，不是实测时刻。</p>
+        <ol class="rail">
+          <li>
+            <span class="rail-tc">00:00</span>
+            <div class="rail-body">
+              <h3>上课前 · 邀请入课</h3>
+              <p>教师生成邀请链接和邀请码，学生点开、同意使用规范后进入课程，实验任务已经列在课程页里。</p>
+              <p class="rail-links"><a href="#film" data-seek="4">看这一段</a><a href="#scene-classroom" data-scene="classroom">进入课堂场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">00:18</span>
+            <div class="rail-body">
+              <h3>课堂 · 提交与评测</h3>
+              <p>只交 main.cpp，先在终端自测。第一次交错留下 0 分，改对得到 100 分，两次记录都在；人工补 7 分，发布后总分 107/110。</p>
+              <p class="rail-links"><a href="#film" data-seek="18">看这一段</a><a href="#scene-classroom" data-scene="classroom">进入课堂场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">00:34</span>
+            <div class="rail-body">
+              <h3>操作系统课 · xv6</h3>
+              <p>改 student.c 的一行，重新编译内核和文件系统，在 QEMU 里跑出规定的那句 hello。</p>
+              <p class="rail-links"><a href="#film" data-seek="34">看这一段</a><a href="#scene-xv6" data-scene="xv6">进入 xv6 场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">00:47</span>
+            <div class="rail-body">
+              <h3>网络课 · 静态路由</h3>
+              <p>在 client 上加一条静态路由指向 router，再查路由表复核。平台只读核验实际配置，证据对不上就转人工复核。</p>
+              <p class="rail-links"><a href="#film" data-seek="47">看这一段</a><a href="#scene-network" data-scene="network">进入网络场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">01:05</span>
+            <div class="rail-body">
+              <h3>GPU 任务 · 设备校验与训练</h3>
+              <p>先跑设备检查确认是 Tesla P40，再训练 30 轮：359 个测试样本答对 355 个，结果文件下载后逐项核对。</p>
+              <p class="rail-links"><a href="#film" data-seek="65">看这一段</a><a href="#scene-gpu" data-scene="gpu">进入 GPU 场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">01:25</span>
+            <div class="rail-body">
+              <h3>研究 · 草拟、审查、执行</h3>
+              <p>pi 先草拟分析脚本并在本机自测，操作者审完、独立核对逐月均值，才送进容器执行，最后把报告发布为工件。</p>
+              <p class="rail-links"><a href="#film" data-seek="85">看这一段</a><a href="#scene-ai" data-scene="ai">进入研究场景</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">01:48</span>
+            <div class="rail-body">
+              <h3>晚上十点 · 回来核对</h3>
+              <p>回到课程和工作区，成果文件都在，下载下来与当时输出对一遍。</p>
+              <p class="rail-links"><a href="#film" data-seek="108">看这一段</a></p>
+            </div>
+          </li>
+          <li>
+            <span class="rail-tc">01:58</span>
+            <div class="rail-body">
+              <h3>规模实测 · 100 个账号</h3>
+              <p>100 个独立账号全部就绪，同一时刻最多 43 个在运行，57 个排队——不是一百人同时运行。</p>
+              <p class="rail-links"><a href="#film" data-seek="118">看这一段</a><a href="#scale">看实测数据</a></p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ================= 五个场景 ================= -->
+    <section class="scenes" id="scenes" aria-labelledby="scenes-title">
+      <div class="wrap">
+        <p class="section-kicker">五个场景</p>
+        <h2 id="scenes-title">影片、结果、教程、代码</h2>
+        <p class="section-note">每个场景都有一段影片、当次运行的真实结果、可以照做的步骤和可下载的代码包。控制台链接指向门户里对应的页面，帮助链接指向使用手册的具体小节。</p>
+
+        <div class="tabs">
+          <div class="tablist" role="tablist" aria-label="场景">
+            <button type="button" role="tab" id="tab-classroom" aria-selected="true" data-scene="classroom"><span class="tab-no">01</span><span class="tab-name">课堂评测</span></button>
+            <button type="button" role="tab" id="tab-xv6" aria-selected="false" tabindex="-1" data-scene="xv6"><span class="tab-no">02</span><span class="tab-name">xv6</span></button>
+            <button type="button" role="tab" id="tab-network" aria-selected="false" tabindex="-1" data-scene="network"><span class="tab-no">03</span><span class="tab-name">静态路由</span></button>
+            <button type="button" role="tab" id="tab-gpu" aria-selected="false" tabindex="-1" data-scene="gpu"><span class="tab-no">04</span><span class="tab-name">GPU 训练</span></button>
+            <button type="button" role="tab" id="tab-ai" aria-selected="false" tabindex="-1" data-scene="ai"><span class="tab-no">05</span><span class="tab-name">研究助手</span></button>
+          </div>
+
+          <!-- 01 课堂 -->
+          <div class="scene-panel" role="tabpanel" id="scene-classroom" aria-labelledby="tab-classroom" data-panel="classroom">
+            <header class="scene-head">
+              <p class="scene-no">01</p>
+              <h3>课堂评测：两整数求和</h3>
+              <p class="scene-sub">C++ 入门实验 · 演示课程「LW 编程入门」</p>
+            </header>
+            <div class="scene-grid">
+              <figure class="scene-media">
+                <video controls playsinline preload="metadata" width="1920" height="1080" poster="media/classroom.jpg" aria-details="classroom-transcript">
+                  <source src="media/classroom.mp4" type="video/mp4">
+                  <track kind="captions" src="media/classroom.vtt" srclang="zh" label="中文字幕" default>
+                  <p>你的浏览器不能播放这段视频。可以下载 <a href="media/classroom.mp4">课堂场景 MP4</a>，或阅读下面的字幕全文。</p>
+                </video>
+                <figcaption><span class="tag">演示账号</span>学生与教师视角的画面，编号已裁剪。</figcaption>
+                <details class="transcript" id="classroom-transcript">
+                  <summary>字幕全文</summary>
+                  <ol>
+                    <li><span class="tc">00:00</span>上课前，邀请链接发到班群：学生点开、同意加入，就进了课程，实验任务列在课程页里。</li>
+                    <li><span class="tc">00:11</span>两整数求和，只交 main.cpp，先在终端跑自测命令，过了再提交。</li>
+                    <li><span class="tc">00:19</span>第一次交错，留下 0 分记录；改对重交，得到 100 分，错误那次没有被覆盖。</li>
+                    <li><span class="tc">00:30</span>自动评测 100 分，老师再人工补 7 分，总分 107 分，发布之后学生才看得到。</li>
+                    <li><span class="tc">00:43</span>导出的成绩册和接口返回逐字节一致；100 个账号那次实测创建失败为零，峰值同时就绪 43 个。</li>
+                  </ol>
+                </details>
+              </figure>
+              <div class="scene-body">
+                <section aria-labelledby="classroom-result">
+                  <h4 id="classroom-result">实测结果</h4>
+                  <ul class="facts">
+                    <li><b>75 / 0 / 100</b><span>自动评测三档：部分正确、超时运行错误、全部正确。</span></li>
+                    <li><b>107 / 110</b><span>自动 100 分加人工 7 分；发布后学生才看得到总分。</span></li>
+                    <li><b>发布前不可见</b><span>学生直接读任务返回 404，导出返回 403。</span></li>
+                    <li><b>逐字节一致</b><span>成绩 CSV 176 字节、含 UTF-8 BOM，浏览器下载件与接口原件相同。</span></li>
+                    <li><b>并发上限 2</b><span>三人课堂里第三位排队，有空位后自动进入。</span></li>
+                    <li><b>恢复保留历史</b><span>按原版恢复后，提交 3 次、评测 3 次与成绩都还在。</span></li>
+                  </ul>
+                </section>
+                <section aria-labelledby="classroom-howto">
+                  <h4 id="classroom-howto">跟做教程</h4>
+                  <ol class="steps">
+                    <li>教师在课程页生成邀请链接和邀请码；学生登录后从首页「我的课程」用邀请链接加入，首次同意使用规范后不需要刷新。</li>
+                    <li>在「实验与作业」打开 C++ 实验，点「开始作业」进入工作区。</li>
+                    <li>在 <code>/workspace</code> 保存 <code>main.cpp</code>，用 <code>long long</code> 处理大数，先在终端自测。</li>
+                    <li>只提交相对路径 <code>main.cpp</code>，不要提交编译产物。评测会重新编译运行，次数上限以实验页为准。</li>
+                    <li>教师查看每次提交的判定，给出人工分，发布成绩后学生才可见总分。</li>
+                    <li>教师导出成绩 CSV（含 UTF-8 BOM）。</li>
+                  </ol>
+                  <figure class="code">
+                    <figcaption id="classroom-code-cap">main.cpp（与实验要求一致的写法）</figcaption>
+                    <pre role="region" aria-labelledby="classroom-code-cap" tabindex="0"><code>#include &lt;bits/stdc++.h&gt;
+using namespace std;
+
+int main() {
+    long long a, b;
+    if (!(cin &gt;&gt; a &amp;&gt;&gt; b)) return 0;
+    cout &lt;&lt; a + b &lt;&lt; "\n";
+    return 0;
+}</code></pre>
+                  </figure>
+                  <figure class="code">
+                    <figcaption id="classroom-shell-cap">终端自测</figcaption>
+                    <pre role="region" aria-labelledby="classroom-shell-cap" tabindex="0"><code>g++ -std=c++17 -Wall main.cpp -o sum
+printf '%s\n' '-7 5' | ./sum    # 输出 -2</code></pre>
+                  </figure>
+                </section>
+                <section aria-labelledby="classroom-links">
+                  <h4 id="classroom-links">下载与入口</h4>
+                  <ul class="links">
+                    <li><a class="download" href="media/classroom.zip" download>下载课堂代码包（classroom.zip）</a><span class="link-note">含正确写法、两个反例、脱敏成绩摘录、教程与截图帧。</span></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/experiments/courses">控制台：课程</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/experiments/experiments">控制台：实验与作业</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/student#join_class">帮助：加入课程与开始作业</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/student#submissions">帮助：提交与评测</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/teacher#grade_release">帮助：发布成绩</a></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- 02 xv6 -->
+          <div class="scene-panel" role="tabpanel" id="scene-xv6" aria-labelledby="tab-xv6" data-panel="xv6" hidden>
+            <header class="scene-head">
+              <p class="scene-no">02</p>
+              <h3>xv6 RISC-V：第一个用户程序</h3>
+              <p class="scene-sub">操作系统实验 · 在 QEMU 里跑起来</p>
+            </header>
+            <div class="scene-grid">
+              <figure class="scene-media">
+                <video controls playsinline preload="metadata" width="1920" height="1080" poster="media/xv6.jpg" aria-details="xv6-transcript">
+                  <source src="media/xv6.mp4" type="video/mp4">
+                  <track kind="captions" src="media/xv6.vtt" srclang="zh" label="中文字幕" default>
+                  <p>你的浏览器不能播放这段视频。可以下载 <a href="media/xv6.mp4">xv6 场景 MP4</a>，或阅读下面的字幕全文。</p>
+                </video>
+                <figcaption><span class="tag">演示账号</span>终端输出为实跑日志节录。</figcaption>
+                <details class="transcript" id="xv6-transcript">
+                  <summary>字幕全文</summary>
+                  <ol>
+                    <li><span class="tc">00:00</span>操作系统课上，学生常常只能看老师启动 xv6，自己动手的机会很少。</li>
+                    <li><span class="tc">00:08</span>这次自己改 student.c 里的一行：把 welcome 改成规定的 hello，再编译内核和文件系统。</li>
+                    <li><span class="tc">00:18</span>进入 QEMU，串口打出启动信息，敲 student，屏幕回出 xv6-student: hello，与期望逐字一致。</li>
+                    <li><span class="tc">00:29</span>输出不对、漏个分号，问题当场看得见；改对重跑，平台重新编译运行判定，环境故障不记零分。</li>
+                  </ol>
+                </details>
+              </figure>
+              <div class="scene-body">
+                <section aria-labelledby="xv6-result">
+                  <h4 id="xv6-result">实测结果</h4>
+                  <ul class="facts">
+                    <li><b>xv6-student: hello</b><span>正确程序在 QEMU 串口里的输出，与期望逐字一致。</span></li>
+                    <li><b>welcome 不符</b><span>起始模板的输出被判为与期望不符。</span></li>
+                    <li><b>编译失败</b><span>故意漏分号的版本构建报错（make Error 1），当场可见。</span></li>
+                    <li><b>各 50 分</b><span>平台重新编译运行 smoke 与 filesystem 两个用例。</span></li>
+                    <li><b>不记 0 分</b><span>环境本身的问题不会算成学生的 0 分。</span></li>
+                  </ul>
+                </section>
+                <section aria-labelledby="xv6-howto">
+                  <h4 id="xv6-howto">跟做教程</h4>
+                  <ol class="steps">
+                    <li>在作业工作区的终端执行 <code>cd /workspace</code>，再执行 <code>xv6-start</code> 生成起始模板（默认输出 welcome）。</li>
+                    <li>编辑 <code>student.c</code>，用 xv6 的 <code>printf</code> 输出一行 <code>xv6-student: hello</code>，然后调用 <code>exit(0)</code>。</li>
+                    <li>运行 <code>xv6-test</code>：它用 riscv64 交叉编译器构建内核、文件系统和用户程序，再在 QEMU 里执行 <code>student</code>。</li>
+                    <li>输出不符或编译失败时按提示修正后复跑，直到显示自测通过。</li>
+                    <li>只提交相对路径 <code>student.c</code>，不要提交镜像或二进制文件。</li>
+                  </ol>
+                  <figure class="code">
+                    <figcaption id="xv6-code-cap">student.c（正确版）</figcaption>
+                    <pre role="region" aria-labelledby="xv6-code-cap" tabindex="0"><code>#include "kernel/types.h"
+#include "user/user.h"
+
+int
+main(void)
+{
+  printf("xv6-student: hello\n");
+  exit(0);
+}</code></pre>
+                  </figure>
+                </section>
+                <section aria-labelledby="xv6-links">
+                  <h4 id="xv6-links">下载与入口</h4>
+                  <ul class="links">
+                    <li><a class="download" href="media/xv6.zip" download>下载 xv6 代码包（xv6.zip）</a><span class="link-note">含正确版、起始模板、编译错误示例、三种真实终端输出与教程。</span></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/experiments/experiments">控制台：实验与作业</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/student#xv6_student">帮助：xv6 第一个用户程序</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/teacher#xv6_release">帮助：xv6 RISC-V 练习</a></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- 03 网络 -->
+          <div class="scene-panel" role="tabpanel" id="scene-network" aria-labelledby="tab-network" data-panel="network" hidden>
+            <header class="scene-head">
+              <p class="scene-no">03</p>
+              <h3>三节点静态路由</h3>
+              <p class="scene-sub">网络实验 · 平台只读核验实际配置</p>
+            </header>
+            <div class="scene-grid">
+              <figure class="scene-media">
+                <video controls playsinline preload="metadata" width="1920" height="1080" poster="media/network.jpg" aria-details="network-transcript">
+                  <source src="media/network.mp4" type="video/mp4">
+                  <track kind="captions" src="media/network.vtt" srclang="zh" label="中文字幕" default>
+                  <p>你的浏览器不能播放这段视频。可以下载 <a href="media/network.mp4">网络场景 MP4</a>，或阅读下面的字幕全文。</p>
+                </video>
+                <figcaption><span class="tag">教学子网</span>拓扑为示意图，地址是 192.168.40.0/24 与 192.168.50.0/24 的离线教学网。</figcaption>
+                <details class="transcript" id="network-transcript">
+                  <summary>字幕全文</summary>
+                  <ol>
+                    <li><span class="tc">00:00</span>网络课不背答案：地址写对不算数，机器里实际生效的路由才算数。</li>
+                    <li><span class="tc">00:08</span>在 client 上加静态路由，把去 server 网段的流量指向 router，再查路由表复核。</li>
+                    <li><span class="tc">00:18</span>平台只读核验后给出 100 分；它看实际配置，不看说明文字写得好不好。</li>
+                    <li><span class="tc">00:28</span>证据对不上，系统不自动给分，转人工复核，修正后重新提交才通过。</li>
+                  </ol>
+                </details>
+              </figure>
+              <div class="scene-body">
+                <section aria-labelledby="network-result">
+                  <h4 id="network-result">实测结果</h4>
+                  <ul class="facts">
+                    <li><b>100 / 100</b><span>正确配置：判定 accepted，静态路由核验通过。</span></li>
+                    <li><b>转人工复核</b><span>证据不可信的对照提交被标记为 manual_review，不自动给分，也不直接判 0。</span></li>
+                    <li><b>只看实际配置</b><span>平台只读核验受管路由，说明文字不是自动判分证据。</span></li>
+                    <li><b>拓扑</b><span>client 192.168.40.3 — router 192.168.40.2 / 192.168.50.2 — server 192.168.50.3。</span></li>
+                  </ul>
+                </section>
+                <section aria-labelledby="network-howto">
+                  <h4 id="network-howto">跟做教程</h4>
+                  <ol class="steps">
+                    <li>先在「个人设置 → SSH 公钥」登记公钥，再开始实验。</li>
+                    <li>在工作区找到 <b>client</b> 的资源编号，查看当前路由。</li>
+                    <li>给 client 添加到 lan-b 的静态路由，下一跳是 router 的 lan-a 地址，随后复核。需要重做时用 <code>route clear</code>。</li>
+                    <li>在 report 容器的 <code>/workspace/report.txt</code> 写明选择该下一跳的原因，只提交 <code>report.txt</code>。</li>
+                  </ol>
+                  <figure class="code">
+                    <figcaption id="network-code-cap">命令模板（CLIENT 换成 client 的资源编号）</figcaption>
+                    <pre role="region" aria-labelledby="network-code-cap" tabindex="0"><code>lw vm ssh CLIENT -- -l lw-student route show
+lw vm ssh CLIENT -- -l lw-student route add 192.168.50.0/24 via 192.168.40.2
+lw vm ssh CLIENT -- -l lw-student route show</code></pre>
+                  </figure>
+                  <p class="hint">教学账户只提供受限的路由操作，不提供通用 shell。</p>
+                </section>
+                <section aria-labelledby="network-links">
+                  <h4 id="network-links">下载与入口</h4>
+                  <ul class="links">
+                    <li><a class="download" href="media/network.zip" download>下载网络代码包（network.zip）</a><span class="link-note">含命令模板、下一跳说明示例、验收结论与截图帧。</span></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/resources/networks">控制台：网络</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/resources/vms">控制台：虚拟机</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/account/ssh-keys">控制台：SSH 公钥</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/student#ssh_key_invalid">帮助：SSH 公钥格式要求</a></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- 04 GPU -->
+          <div class="scene-panel" role="tabpanel" id="scene-gpu" aria-labelledby="tab-gpu" data-panel="gpu" hidden>
+            <header class="scene-head">
+              <p class="scene-no">04</p>
+              <h3>GPU 训练：手写数字分类</h3>
+              <p class="scene-sub">PyTorch · Tesla P40 独占容器</p>
+            </header>
+            <div class="scene-grid">
+              <figure class="scene-media">
+                <video controls playsinline preload="metadata" width="1920" height="1080" poster="media/gpu.jpg" aria-details="gpu-transcript">
+                  <source src="media/gpu.mp4?v=edb68a80348e" type="video/mp4">
+                  <track kind="captions" src="media/gpu.vtt" srclang="zh" label="中文字幕" default>
+                  <p>你的浏览器不能播放这段视频。可以下载 <a href="media/gpu.mp4?v=edb68a80348e">GPU 场景 MP4</a>，或阅读下面的字幕全文。</p>
+                </video>
+                <figcaption><span class="tag">公开数据集</span>手写数字来自 scikit-learn 内置 digits（UCI 公开数据集副本），不是 MNIST。</figcaption>
+                <details class="transcript" id="gpu-transcript">
+                  <summary>字幕全文</summary>
+                  <ol>
+                    <li><span class="tc">00:00</span>GPU 任务交上去，最怕没回音：跑没跑完，结果在哪里。</li>
+                    <li><span class="tc">00:07</span>先跑设备检查：屏幕打出 Tesla P40、CUDA 12.6，确认算力到位。</li>
+                    <li><span class="tc">00:15</span>再跑 30 轮训练，逐轮打印损失；这批手写数字来自公开数据集，359 个测试样本答对 355 个，准确率 98.89%。</li>
+                    <li><span class="tc">00:35</span>结果、预测名单和损失曲线三个文件生成，下载下来，与日志逐项对上。</li>
+                  </ol>
+                </details>
+              </figure>
+              <div class="scene-body">
+                <section aria-labelledby="gpu-result">
+                  <h4 id="gpu-result">实测结果</h4>
+                  <ul class="facts">
+                    <li><b>355 / 359</b><span>测试集正确数，准确率 98.89%。</span></li>
+                    <li><b>Tesla P40</b><span>计算能力 6.1，PyTorch 2.14.1+cu126，CUDA 12.6；脚本在设备不符时直接退出。</span></li>
+                    <li><b>1797 个样本</b><span>8×8 灰度、10 类；固定种子 42 分层拆分，训练 1438、测试 359。</span></li>
+                    <li><b>30 轮</b><span>第 1 轮训练损失 1.3097，第 30 轮 0.000069；训练循环约 2.4 秒。</span></li>
+                    <li><b>结果会波动</b><span>同脚本另一次运行答对 357 个，以当次 results.json 为准。</span></li>
+                  </ul>
+                  <p class="hint">这是 8×8 小数据集的教学示例，准确率不能外推到更大的数据集或真实场景。</p>
+                </section>
+                <section aria-labelledby="gpu-howto">
+                  <h4 id="gpu-howto">跟做教程</h4>
+                  <ol class="steps">
+                    <li>确认项目有 GPU 配额，打开已分配 Tesla P40 的容器终端。没有 P40 配额时这个示例跑不起来。</li>
+                    <li>把 <code>train_gpu.py</code> 和 <code>digits.npz</code> 上传到工作区目录，例如 <code>/workspace/gpu-demo</code>。</li>
+                    <li>先做设备校验，输出应包含 <code>Tesla P40</code> 与 <code>capability=[6, 1]</code>。</li>
+                    <li>训练 30 轮，终端从第一行就打印设备名，并逐轮打印损失。</li>
+                    <li>查看生成的 <code>results.json</code>、<code>predictions.csv</code>、<code>loss_curve.svg</code>，与日志逐项核对。</li>
+                    <li>用完停止或删除容器，确认共享卷回收，避免长期占用 GPU 配额。</li>
+                  </ol>
+                  <figure class="code">
+                    <figcaption id="gpu-code-cap">终端命令</figcaption>
+                    <pre role="region" aria-labelledby="gpu-code-cap" tabindex="0"><code>/usr/local/bin/check-pytorch-p40
+python3 train_gpu.py --epochs 30</code></pre>
+                  </figure>
+                </section>
+                <section aria-labelledby="gpu-links">
+                  <h4 id="gpu-links">下载与入口</h4>
+                  <ul class="links">
+                    <li><a class="download" href="media/gpu.zip" download>下载 GPU 代码包（gpu.zip）</a><span class="link-note">含训练脚本、离线数据、当次结果与来源许可说明。</span></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/workspaces/templates">控制台：模板</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/resources/tasks">控制台：任务</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/account/projects">控制台：我的项目</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/research#research-start">帮助：先选项目和环境</a></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- 05 AI -->
+          <div class="scene-panel" role="tabpanel" id="scene-ai" aria-labelledby="tab-ai" data-panel="ai" hidden>
+            <header class="scene-head">
+              <p class="scene-no">05</p>
+              <h3>研究助手：365 天传感数据分析</h3>
+              <p class="scene-sub">pi 草拟 · 人工审查 · 容器执行 · 发布工件</p>
+            </header>
+            <div class="scene-grid">
+              <figure class="scene-media">
+                <video controls playsinline preload="metadata" width="1920" height="1080" poster="media/ai.jpg" aria-details="ai-transcript">
+                  <source src="media/ai.mp4?v=76c13e2b9a68" type="video/mp4">
+                  <track kind="captions" src="media/ai.vtt" srclang="zh" label="中文字幕" default>
+                  <p>你的浏览器不能播放这段视频。可以下载 <a href="media/ai.mp4?v=76c13e2b9a68">研究场景 MP4</a>，或阅读下面的字幕全文。</p>
+                </video>
+                <figcaption><span class="tag">合成数据</span>2025 全年 365 天的温度、湿度、CO₂ 为合成数据，没有真实测量。</figcaption>
+                <details class="transcript" id="ai-transcript">
+                  <summary>字幕全文</summary>
+                  <ol>
+                    <li><span class="tc">00:00</span>365 天合成传感数据到手：要算什么、异常在哪，先把问题问清楚。</li>
+                    <li><span class="tc">00:10</span>第一步，pi 在本机草拟分析脚本并自测；第二步，操作者审脚本、独立核对逐月均值；第三步，送进容器正式执行。</li>
+                    <li><span class="tc">00:25</span>容器生成报告：2025 年 7 月最暖，15.51°C；1 月最冷，10.42°C，12 个月均值齐全。</li>
+                    <li><span class="tc">00:42</span>异常检测未检出稳健异常，报告按实际检出情况记录，不硬凑结论；下载后逐字节验过哈希。</li>
+                  </ol>
+                </details>
+              </figure>
+              <div class="scene-body">
+                <section aria-labelledby="ai-result">
+                  <h4 id="ai-result">实测结果</h4>
+                  <ul class="facts">
+                    <li><b>15.51 °C / 10.42 °C</b><span>2025 年 7 月最暖、1 月最冷；全年 8.95 至 17.01 °C。</span></li>
+                    <li><b>未检出异常</b><span>三项指标用 7 日窗口的稳健 z 分数判定，阈值 3.5，最大约 2.2；报告如实记录没有异常。</span></li>
+                    <li><b>逐字节一致</b><span>报告工件 report.html 共 38684 字节，接口与命令行两种方式下载后哈希相同。</span></li>
+                    <li><b>分工</b><span>pi 草拟脚本并本机自测；操作者审查、独立核对均值后送容器执行；pi 发布工件。</span></li>
+                    <li><b>界限</b><span>pi 的平台工具不能直接读工作区文件，也没有容器命令行；执行由人触发并审查。</span></li>
+                  </ul>
+                </section>
+                <section aria-labelledby="ai-howto">
+                  <h4 id="ai-howto">跟做教程</h4>
+                  <ol class="steps">
+                    <li>生成同公式的合成数据，或换成自己的 CSV（表头为 date,temp_c,humidity_pct,co2_ppm）。</li>
+                    <li>运行分析脚本，得到逐日、逐月、异常清单三份 CSV 和带趋势图的报告页。</li>
+                    <li>打开报告看趋势与结论，用 <code>sha256sum</code> 核对文件。</li>
+                    <li>在平台里：新建项目，用模板建工作区，把脚本和数据上传到容器运行。</li>
+                    <li>按手册配置本机原生 pi（自备模型密钥），让 pi 选中就绪容器并发布报告，下载工件核对哈希。</li>
+                    <li>用完删除工件、工作区与共享卷，并撤销临时令牌。</li>
+                  </ol>
+                  <figure class="code">
+                    <figcaption id="ai-code-cap">本机复现</figcaption>
+                    <pre role="region" aria-labelledby="ai-code-cap" tabindex="0"><code>python3 src/gen_sensor_data.py
+python3 src/analyze.py
+sha256sum results/report.html</code></pre>
+                  </figure>
+                </section>
+                <section aria-labelledby="ai-links">
+                  <h4 id="ai-links">下载与入口</h4>
+                  <ul class="links">
+                    <li><a class="download" href="media/ai.zip" download>下载研究代码包（ai.zip）</a><span class="link-note">含数据生成器、输入数据、分析脚本与本次结果文件。</span></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/workspaces">控制台：工作区</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/account/tokens">控制台：访问令牌</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/research#workspace-pi">帮助：使用工作区里的原生 pi</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/research#workspace-create">帮助：用已有模板创建工作区</a></li>
+                    <li><a href="https://portal.labweaver.2018wzh.top/help/api">帮助：命令行与 API 说明</a></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 百人实测 ================= -->
+    <section class="scale ink" id="scale" aria-labelledby="scale-title">
+      <div class="wrap">
+        <p class="section-kicker">规模实测</p>
+        <h2 id="scale-title">100 个账号全部就绪，同一时刻最多 43 个在运行</h2>
+        <p class="section-note">测试环境的一次实测：100 个独立账号各开一个 1 CPU / 2 GiB 的环境。100 个环境先后全部就绪，最后一个在开测后约 244 秒就绪；同一时刻最多 43 个同时在运行，其余 57 个在排队等待。不是一百人同时运行。</p>
+
+        <div class="scale-grid">
+          <div class="big-number">
+            <p class="num">43</p>
+            <p class="num-label">同时在运行的峰值</p>
+            <p class="num-note">其余 57 个因 CPU 不足排队；前一批释放后，排队环境分两批补位。</p>
+          </div>
+          <figure class="chart">
+            <svg class="load-chart" viewBox="0 0 800 330" role="img" aria-labelledby="load-chart-title load-chart-desc">
+              <title id="load-chart-title">100 个账号的实测时间线：同一时刻最多 43 个环境在运行</title>
+              <desc id="load-chart-desc">横轴为开测后的秒数，纵轴为环境数。前 62 秒内 43 个环境就绪，其余 57 个因 CPU 不足排队；第一批释放后排队环境分两批补位，最后一个环境在约 244 秒就绪。</desc>
+              <line class="grid" x1="48" x2="784" y1="290" y2="290"/><text class="tick" x="40" y="294" text-anchor="end">0</text>
+              <line class="grid" x1="48" x2="784" y1="222" y2="222"/><text class="tick" x="40" y="226" text-anchor="end">25</text>
+              <line class="grid" x1="48" x2="784" y1="154" y2="154"/><text class="tick" x="40" y="158" text-anchor="end">50</text>
+              <line class="grid" x1="48" x2="784" y1="86" y2="86"/><text class="tick" x="40" y="90" text-anchor="end">75</text>
+              <line class="grid" x1="48" x2="784" y1="18" y2="18"/><text class="tick" x="40" y="22" text-anchor="end">100</text>
+              <text class="tick" x="48" y="308" text-anchor="middle">0</text>
+              <text class="tick" x="205" y="308" text-anchor="middle">60</text>
+              <text class="tick" x="362" y="308" text-anchor="middle">120</text>
+              <text class="tick" x="519" y="308" text-anchor="middle">180</text>
+              <text class="tick" x="676" y="308" text-anchor="middle">240</text>
+              <text class="axis" x="416" y="326" text-anchor="middle">开测后秒数</text>
+              <path class="area" d="M129.5 290 L144.4 284.6 L159.4 238.3 L174.9 197.5 L190.6 173 L206.1 173 L221.3 173 L236.8 173 L252 173 L267.5 173 L283 173 L299.3 241 L314.7 290 L330 290 L345.4 290 L360.9 290 L376.2 290 L391.4 268.2 L406.6 208.4 L421.6 178.5 L436.6 173 L451.5 173 L466.8 173 L481.7 173 L498.2 173 L513.5 173 L528.9 232.9 L543.9 232.9 L559.1 232.9 L574.4 232.9 L593.4 232.9 L608.1 230.2 L623.3 197.5 L638.3 197.5 L653.3 197.5 L668 194.8 L683 194.8 L698.2 194.8 L713.2 194.8 L728.2 194.8 L743.6 194.8 L758.6 194.8 L758.6 290 L129.5 290 Z"/>
+              <path class="series run" d="M129.5 290 L144.4 284.6 L159.4 238.3 L174.9 197.5 L190.6 173 L206.1 173 L221.3 173 L236.8 173 L252 173 L267.5 173 L283 173 L299.3 241 L314.7 290 L330 290 L345.4 290 L360.9 290 L376.2 290 L391.4 268.2 L406.6 208.4 L421.6 178.5 L436.6 173 L451.5 173 L466.8 173 L481.7 173 L498.2 173 L513.5 173 L528.9 232.9 L543.9 232.9 L559.1 232.9 L574.4 232.9 L593.4 232.9 L608.1 230.2 L623.3 197.5 L638.3 197.5 L653.3 197.5 L668 194.8 L683 194.8 L698.2 194.8 L713.2 194.8 L728.2 194.8 L743.6 194.8 L758.6 194.8"/>
+              <path class="series queue" d="M129.5 265.5 L144.4 194.8 L159.4 159.4 L174.9 121.4 L190.6 135 L206.1 135 L221.3 135 L236.8 135 L252 135 L267.5 135 L283 135 L299.3 135 L314.7 135 L330 135 L345.4 135 L360.9 135 L376.2 135 L391.4 156.7 L406.6 216.6 L421.6 246.5 L436.6 251.9 L451.5 251.9 L466.8 251.9 L481.7 251.9 L498.2 251.9 L513.5 251.9 L528.9 251.9 L543.9 251.9 L559.1 251.9 L574.4 251.9 L593.4 251.9 L608.1 254.6 L623.3 287.3 L638.3 287.3 L653.3 287.3 L668 290 L683 290 L698.2 290 L713.2 290 L728.2 290 L743.6 290 L758.6 290"/>
+              <path class="series del" d="M129.5 290 L144.4 290 L159.4 290 L174.9 290 L190.6 290 L206.1 290 L221.3 290 L236.8 290 L252 290 L267.5 290 L283 290 L299.3 173 L314.7 173 L330 173 L345.4 173 L360.9 173 L376.2 173 L391.4 173 L406.6 173 L421.6 173 L436.6 265.5 L451.5 290 L466.8 290 L481.7 290 L498.2 290 L513.5 290 L528.9 230.2 L543.9 230.2 L559.1 230.2 L574.4 230.2 L593.4 230.2 L608.1 230.2 L623.3 249.2 L638.3 281.8 L653.3 290 L668 290 L683 290 L698.2 290 L713.2 290 L728.2 290 L743.6 290 L758.6 290"/>
+              <line class="peak" x1="48" x2="784" y1="173" y2="173"/>
+              <text class="peak-label" x="780" y="165" text-anchor="end">同时在运行峰值 43</text>
+              <text class="note" x="299" y="30" text-anchor="middle">释放第一批 43 个</text>
+              <text class="note" x="544" y="30" text-anchor="middle">释放第二批 22 个</text>
+              <text class="note" x="728" y="214" text-anchor="middle">最后一个就绪</text>
+            </svg>
+            <ul class="chart-legend">
+              <li><span class="swatch run" aria-hidden="true"></span>正在运行</li>
+              <li><span class="swatch queue" aria-hidden="true"></span>排队等待</li>
+              <li><span class="swatch del" aria-hidden="true"></span>释放中</li>
+              <li><span class="swatch peak" aria-hidden="true"></span>峰值线</li>
+            </ul>
+            <figcaption>每 5 秒采样一次，共 42 次。数据来自测试环境当次运行的回执。</figcaption>
+            <details class="raw-data">
+              <summary>查看原始采样表</summary>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="实测采样数据">
+                <table>
+                  <caption>测试环境采样：环境数随时间变化</caption>
+                  <thead><tr><th scope="col">秒</th><th scope="col">正在运行</th><th scope="col">已就绪</th><th scope="col">排队</th><th scope="col">释放中</th></tr></thead>
+                  <tbody>
+                    <tr><th scope="row">32.1</th><td>0</td><td>0</td><td>9</td><td>0</td></tr>
+                    <tr><th scope="row">38.0</th><td>2</td><td>0</td><td>35</td><td>0</td></tr>
+                    <tr><th scope="row">43.9</th><td>19</td><td>3</td><td>48</td><td>0</td></tr>
+                    <tr><th scope="row">50.0</th><td>34</td><td>3</td><td>62</td><td>0</td></tr>
+                    <tr><th scope="row">56.2</th><td>43</td><td>19</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">62.3</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">68.3</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">74.4</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">80.4</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">86.5</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">92.6</th><td>43</td><td>43</td><td>57</td><td>0</td></tr>
+                    <tr><th scope="row">99.0</th><td>18</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">105.1</th><td>0</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">111.1</th><td>0</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">117.2</th><td>0</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">123.3</th><td>0</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">129.3</th><td>0</td><td>0</td><td>57</td><td>43</td></tr>
+                    <tr><th scope="row">135.3</th><td>8</td><td>1</td><td>49</td><td>43</td></tr>
+                    <tr><th scope="row">141.3</th><td>30</td><td>10</td><td>27</td><td>43</td></tr>
+                    <tr><th scope="row">147.2</th><td>41</td><td>39</td><td>16</td><td>43</td></tr>
+                    <tr><th scope="row">153.1</th><td>43</td><td>43</td><td>14</td><td>9</td></tr>
+                    <tr><th scope="row">159.0</th><td>43</td><td>43</td><td>14</td><td>0</td></tr>
+                    <tr><th scope="row">165.0</th><td>43</td><td>43</td><td>14</td><td>0</td></tr>
+                    <tr><th scope="row">170.9</th><td>43</td><td>43</td><td>14</td><td>0</td></tr>
+                    <tr><th scope="row">177.4</th><td>43</td><td>43</td><td>14</td><td>0</td></tr>
+                    <tr><th scope="row">183.4</th><td>43</td><td>43</td><td>14</td><td>0</td></tr>
+                    <tr><th scope="row">189.5</th><td>21</td><td>21</td><td>14</td><td>22</td></tr>
+                    <tr><th scope="row">195.4</th><td>21</td><td>21</td><td>14</td><td>22</td></tr>
+                    <tr><th scope="row">201.4</th><td>21</td><td>21</td><td>14</td><td>22</td></tr>
+                    <tr><th scope="row">207.4</th><td>21</td><td>21</td><td>14</td><td>22</td></tr>
+                    <tr><th scope="row">214.9</th><td>21</td><td>21</td><td>14</td><td>22</td></tr>
+                    <tr><th scope="row">220.7</th><td>22</td><td>21</td><td>13</td><td>22</td></tr>
+                    <tr><th scope="row">226.7</th><td>34</td><td>24</td><td>1</td><td>15</td></tr>
+                    <tr><th scope="row">232.6</th><td>34</td><td>34</td><td>1</td><td>3</td></tr>
+                    <tr><th scope="row">238.5</th><td>34</td><td>34</td><td>1</td><td>0</td></tr>
+                    <tr><th scope="row">244.3</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">250.2</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">256.2</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">262.1</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">268.0</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">274.1</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                    <tr><th scope="row">280.0</th><td>35</td><td>35</td><td>0</td><td>0</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </figure>
+        </div>
+
+        <dl class="scale-stats">
+          <div><dt>创建失败</dt><dd>0</dd></div>
+          <div><dt>释放后到再次运行</dt><dd>中位 48.7 秒，95% 在 134.1 秒内</dd></div>
+          <div><dt>扣费记录</dt><dd>8491 条，无重复结算</dd></div>
+          <div><dt>收尾</dt><dd>100 个环境全部删除，配额恢复</dd></div>
+        </dl>
+        <p class="section-note">这次实测在测试环境进行，反映的是当次机器与配额下的表现，不代表生产环境的容量。</p>
+      </div>
+    </section>
+
+    <!-- ================= 数据与身份说明 ================= -->
+    <section class="sources" id="sources" aria-labelledby="sources-title">
+      <div class="wrap">
+        <p class="section-kicker">数据说明</p>
+        <h2 id="sources-title">哪些是真实运行，哪些是合成或演示</h2>
+        <ul class="source-list">
+          <li>
+            <h3>合成数据</h3>
+            <p>研究场景里的 365 天温度、湿度、CO₂ 是按公式生成的合成数据，没有真实测量，也没有个人信息。分析结论（「未检出异常」）是对这批合成数据的真实结论。</p>
+          </li>
+          <li>
+            <h3>演示身份</h3>
+            <p>影片和截图里的账号、课程、编号都是演示用身份，编号与身份信息已裁剪。影片不是你的账号，也不是生产环境里的真实用户。</p>
+          </li>
+          <li>
+            <h3>公开数据集</h3>
+            <p>GPU 场景的手写数字来自 scikit-learn 内置的 digits 数据（UCI 公开数据集的副本，随包离线提供），不是 MNIST，也不代表真实场景的准确率。</p>
+          </li>
+          <li>
+            <h3>真实运行</h3>
+            <p>五个场景的结果数字、终端输出和回执都来自实际运行，下载包里的结果文件就是当次运行的产物。影片由实录画面、命令输出摘录和示意图组成。控制台入口指向正式门户，登录后看到的界面可能随版本变化。</p>
+          </li>
+        </ul>
+        <p class="section-note">想系统了解用法，可以看 <a href="https://portal.labweaver.2018wzh.top/help/student">学生手册</a>、<a href="https://portal.labweaver.2018wzh.top/help/teacher">教师手册</a>、<a href="https://portal.labweaver.2018wzh.top/help/research">科研手册</a>，或下载 <a href="media/LabWeaver.pptx" download>演示文稿（LabWeaver.pptx）</a>。</p>
+      </div>
+    </section>
+
+    <!-- ================= 反馈 ================= -->
+    <section class="feedback" id="feedback" aria-labelledby="feedback-title">
+      <div class="wrap">
+        <p class="section-kicker">反馈体验</p>
+        <h2 id="feedback-title">试过之后，告诉我们哪里卡住了</h2>
+        <p class="section-note">已登录的用户可以直接用门户里的「反馈与举报」（页面底部），由平台管理员处理并通知你。不想登录时，可以在这里生成一份场景化反馈模板，复制或下载后自己发给管理员。</p>
+        <details class="feedback-box">
+          <summary>反馈体验</summary>
+          <div class="feedback-inner">
+            <p class="feedback-official"><a href="https://portal.labweaver.2018wzh.top/">已登录？到门户页面底部点「反馈与举报」</a></p>
+            <form class="feedback-form" id="feedback-form">
+              <label for="feedback-scene">场景</label>
+              <select id="feedback-scene" name="scene">
+                <option value="classroom">课堂评测</option>
+                <option value="xv6">xv6</option>
+                <option value="network">静态路由</option>
+                <option value="gpu">GPU 训练</option>
+                <option value="ai">研究助手</option>
+                <option value="scale">百人实测</option>
+                <option value="site">这个官网</option>
+              </select>
+              <label for="feedback-text">反馈模板</label>
+              <textarea id="feedback-text" name="text" rows="12" spellcheck="false">场景：课堂评测
+步骤：按教程做到第几步时出现问题
+实际结果：页面或终端显示了什么（不要粘贴密钥、令牌、内网地址、UUID）
+期望：你希望怎样改进
+环境：浏览器与设备，例如 手机 Safari / 桌面 Chrome</textarea>
+              <p class="hint" id="feedback-hint">这份内容只在你自己的浏览器里生成，<b>不会自动上传</b>。</p>
+              <div class="feedback-actions">
+                <button type="button" class="btn primary" id="feedback-copy">复制模板</button>
+                <button type="button" class="btn ghost" id="feedback-download">下载为 .txt</button>
+              </div>
+              <p class="feedback-status" id="feedback-status" role="status"></p>
+            </form>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer ink">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+          <path d="M24 5 40 14v20L24 43 8 34V14z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M15 18.5l9 10 9-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M15 28.5l9 9 9-9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+        </svg>
+        <p>LabWeaver · 从课堂到科研</p>
+      </div>
+      <nav aria-label="页脚导航">
+        <ul>
+          <li><a href="https://portal.labweaver.2018wzh.top/">控制台</a></li>
+          <li><a href="https://portal.labweaver.2018wzh.top/help/student">使用手册</a></li>
+          <li><a href="https://portal.labweaver.2018wzh.top/help/api">命令行与 API 说明</a></li>
+          <li><a href="media/LabWeaver.pptx" download>演示文稿</a></li>
+          <li><a href="#feedback">反馈体验</a></li>
+        </ul>
+      </nav>
+      <p class="footer-note">影片与截图使用演示账号；研究场景的传感器数据为合成数据；GPU 场景的手写数字来自公开数据集。</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1096,7 +1096,10 @@ elif args.action == 'ingress':
         listeners.append({'name': name, 'hostname': hostname, 'port': 443, 'protocol': 'TLS', 'tls': {'mode': 'Passthrough'}, 'allowedRoutes': {'namespaces': {'from': 'All'}, 'kinds': [{'group': 'gateway.networking.k8s.io', 'kind': 'TLSRoute'}]}})
     previous = get('gateway', 'labweaver-public', 'lw-ingress')
     if previous:
-        listeners.extend(item for item in previous['spec']['listeners'] if item['name'].startswith('s3-'))
+        # s3-* stage listeners and the showcase static-tls listener are
+        # CAS-managed outside this rebuild (public_s3 / showcase.py) and
+        # must survive it byte-for-byte.
+        listeners.extend(item for item in previous['spec']['listeners'] if item['name'].startswith(('s3-', 'static-')))
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'Gateway', 'metadata': {'name': 'labweaver-public', 'namespace': 'lw-ingress'}, 'spec': {'gatewayClassName': 'cilium', 'infrastructure': {'annotations': {'metallb.io/loadBalancerIPs': config['gatewayVip']}}, 'listeners': listeners}})
     wait('gateway', 'labweaver-public', 'lw-ingress', 'Programmed')
     apply({'apiVersion': 'gateway.networking.k8s.io/v1', 'kind': 'HTTPRoute', 'metadata': {'name': 'https-redirect', 'namespace': 'lw-ingress'}, 'spec': {'parentRefs': [{'name': 'labweaver-public', 'sectionName': 'http'}], 'rules': [{'filters': [{'type': 'RequestRedirect', 'requestRedirect': {'scheme': 'https', 'port': 443, 'statusCode': 301}}]}]}})

@@ -1,0 +1,6 @@
+三节点路由验收结果摘录（dev 阶段，2026-12-16；仅保留判定字段）
+正确配置：verdict accepted，static_route passed，100/100。
+失信对照：status manual_review，diagnosticCode invalid_evidence（证据不可信转人工复核，不按自动满分，
+也不直接判 0）；此前一次尝试同样被拦下（BLOCKED），修正后通过。
+拓扑（教学子网）：client 192.168.40.3 — lan-a 192.168.40.0/24 — router 192.168.40.2 / 192.168.50.2
+— lan-b 192.168.50.0/24 — server 192.168.50.3。

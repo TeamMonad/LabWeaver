@@ -1,0 +1,8 @@
+逐帧说明（xv6）
+01 编辑：起始模板输出 welcome，改成规定输出 hello；只改 student.c 的 printf 一行并 exit(0)。真实结果：两个版本均为实际运行过的程序文件。
+02 编译：xv6-test 用 riscv64 交叉编译器构建内核、文件系统（mkfs）与用户程序。真实结果：nmeta/balloc 写入完成，构建无错误（仅链接器 RWX 警告）。
+03 QEMU：串口显示 xv6 kernel is booting、init: starting sh，在 shell 运行 student 输出 xv6-student: hello。真实结果：与期望输出逐字一致。
+04 错误到成功：起始模板输出 welcome 被判不符（显示期望一行）；漏分号版本编译失败；改对后自测通过。真实结果：三种终端输出均为实跑日志节录。
+05 平台判定：dev study 日志两次 accepted 且 xv6 test succeeded (exit 0) 并释放；平台分 smoke/filesystem 两用例各 50 分重新编译运行。真实结果：环境故障不记 0 分。
+出处（非敏感）：同一 xv6 实验镜像在本机复跑的真实日志（2026-12-20）与 dev 阶段验收日志汇总，不含编号或内部路径。
+复现：在实验镜像中运行 xv6-start 生成模板 → 改 printf 为 xv6-student: hello → xv6-test → 按提示修正后复跑至自测通过 → 只提交 student.c。

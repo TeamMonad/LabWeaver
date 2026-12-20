@@ -1,0 +1,147 @@
+{
+  "title": "从课堂到科研",
+  "site": "labweaver.2018wzh.top",
+  "portal": "portal.labweaver.2018wzh.top",
+  "claimsVerified": true,
+  "claimsNote": "2026-12-20 已逐条核对五场景 safe/*/notes.txt：课堂两次评测 0/100 与 100/100、107/110，xv6 输出逐字一致，网络 100/100 与 manual_review，GPU 355/359 与 98.89%，AI 15.51°C/10.42°C 与零异常如实记录，规模实测 100 就绪/峰值 43。tokens 为一致性检查。credit 现为角色署名，notes 未给作者实名，如后续补名再替换。AI 05.mp4 到位后已按更新 notes 复核（pi 只读解读录屏+报告滚动，故事序在 04 后），AI 段改整段录屏源。最终精修：旁白只用实际成果叙事（两次评测为编程入门演示，不标语言误导；传感数据为合成，手写数字来自公开数据集）。",
+  "disclaimerFinal": "演示账号 · 传感器数据为合成 · 手写数字来自公开数据集",
+  "vttNoteFinal": "演示账号 · 传感器数据为合成 · 手写数字来自公开数据集",
+  "disclaimerSelftest": "自测样例 · 合成画面，非真实素材",
+  "scriptPrinciple": "每段按真实问题→操作→具体可见结果写，不朗读功能清单，不用无证据的绝对说法。画面与数字结论以 safe/*/notes.txt 为准。",
+  "ttsReplacements": [
+    ["°C", "摄氏度"],
+    ["vector_add", "vector add"],
+    ["C++", "C 加加"],
+    ["xv6", "X V 六"],
+    ["GPU", "G P U"],
+    ["ping", "拼"],
+    ["LabWeaver", "Lab Weaver"],
+    ["pi", "派"]
+  ],
+  "pronunciationNote": "仅供 TTS 合成（字幕保持原术语）：GPU 读字母 G P U；xv6 读 X V 六；pi（原生工具名）读 派；ping 读 拼；vector_add 读 vector add；C++ 读 C 加加。已用超文声码器实测各变体时长不被吞字（见 TTS_LICENSES.md/test 记录）。",
+  "scenes": {
+    "classroom": {
+      "clock": "08:30 课堂 · 09:00 代码",
+      "title": "课堂与代码",
+      "credit": "案例：课堂实录 · 课程作者拍摄",
+      "poster": {"src": "05.png", "focus": [0.5, 0.35], "title": "点开链接，就进教室", "subtitle": "第一次 0 分，改对 100 分，两次记录都保留"},
+      "lines": [
+        "上课前，邀请链接发到班群：学生点开、同意加入，就进了课程，实验任务列在课程页里。",
+        "两整数求和，只交 main.cpp，先在终端跑自测命令，过了再提交。",
+        "第一次交错，留下 0 分记录；改对重交，得到 100 分，错误那次没有被覆盖。",
+        "自动评测 100 分，老师再人工补 7 分，总分 107 分，发布之后学生才看得到。",
+        "导出的成绩册和接口返回逐字节一致；100 个账号那次实测创建失败为零，峰值同时就绪 43 个。"
+      ],
+      "claims": [
+        {"text": "邀请链接/邀请码加入；两次评测错误不覆盖（0/100 与 100/100）", "tokens": ["邀请", "0/100", "100/100"]}
+      ]
+    },
+    "xv6": {
+      "clock": "10:30 xv6",
+      "title": "xv6 操作系统实验",
+      "credit": "案例：xv6 实录 · 操作系统实验作者拍摄",
+      "poster": {"src": "03.png", "focus": [0.5, 0.3], "title": "改一行，hello 过关", "subtitle": "student.c 一行之差，输出逐字对上"},
+      "lines": [
+        "操作系统课上，学生常常只能看老师启动 xv6，自己动手的机会很少。",
+        "这次自己改 student.c 里的一行：把 welcome 改成规定的 hello，再编译内核和文件系统。",
+        "进入 QEMU，串口打出启动信息，敲 student，屏幕回出 xv6-student: hello，与期望逐字一致。",
+        "输出不对、漏个分号，问题当场看得见；改对重跑，平台重新编译运行判定，环境故障不记零分。"
+      ],
+      "claims": [
+        {"text": "改 student.c 输出 xv6-student: hello 并自测通过（以 notes 为准）", "tokens": ["xv6-student: hello"]}
+      ]
+    },
+    "network": {
+      "clock": "14:00 网络",
+      "title": "实验网络",
+      "credit": "案例：网络实验实录 · 实验作者拍摄",
+      "poster": {"src": "01.png", "focus": [0.5, 0.45], "title": "路由通了，100 分", "subtitle": "平台只读核验实际路由，证据对不上转人工"},
+      "lines": [
+        "网络课不背答案：地址写对不算数，机器里实际生效的路由才算数。",
+        "在 client 上加静态路由，把去 server 网段的流量指向 router，再查路由表复核。",
+        "平台只读核验后给出 100 分；它看实际配置，不看说明文字写得好不好。",
+        "证据对不上，系统不自动给分，转人工复核，修正后重新提交才通过。"
+      ],
+      "claims": [
+        {"text": "正确配置只读核验 100/100；证据不可信转 manual_review 不自动给分（以 notes 为准）", "tokens": ["100/100", "manual_review"]}
+      ]
+    },
+    "gpu": {
+      "clock": "16:00 GPU",
+      "title": "GPU 计算",
+      "credit": "案例：GPU 实录 · 算力实验作者拍摄",
+      "poster": {"src": "07-prediction-grid.png", "focus": [0.5, 0.35], "title": "359 张，答对 355 张", "subtitle": "P40 实测训练 · 准确率 98.89%"},
+      "visuals": [{"src": "01-workspace.png"}, {"src": "terminal-training.mp4", "start": 0}, {"src": "07-prediction-grid.png", "crop": [0.02, 0, 0.98, 0.55]}, {"src": "06-loss-curve.png", "crop": [0, 0, 1, 0.8]}],
+      "lines": [
+        "GPU 任务交上去，最怕没回音：跑没跑完，结果在哪里。",
+        "先跑设备检查：屏幕打出 Tesla P40、CUDA 12.6，确认算力到位。",
+        "再跑 30 轮训练，逐轮打印损失；这批手写数字来自公开数据集，359 个测试样本答对 355 个，准确率 98.89%。",
+        "结果、预测名单和损失曲线三个文件生成，下载下来，与日志逐项对上。"
+      ],
+      "claims": [
+        {"text": "设备检查输出 Tesla P40；30 轮训练测试 355/359、准确率 98.89%（以 notes/results.json 为准）", "tokens": ["P40", "355/359"]}
+      ]
+    },
+    "ai": {
+      "clock": "20:00 AI",
+      "title": "AI 研究助手",
+      "credit": "案例：AI 研究助手实录 · 研究者拍摄",
+      "poster": {"src": "03.png", "focus": [0.5, 0.18], "title": "365 天数据，先审后跑", "subtitle": "最暖 7 月 15.51°C · 未检出异常，不硬凑结论"},
+      "visuals": [{"src": "01.png"}, {"src": "05.mp4", "start": 0}, {"src": "04.png", "crop": [0.19, 0.02, 0.81, 0.63]}, {"src": "03.png"}],
+      "lines": [
+        "365 天合成传感数据到手：要算什么、异常在哪，先把问题问清楚。",
+        "第一步，pi 在本机草拟分析脚本并自测；第二步，操作者审脚本、独立核对逐月均值；第三步，送进容器正式执行。",
+        "容器生成报告：2025 年 7 月最暖，15.51°C；1 月最冷，10.42°C，12 个月均值齐全。",
+        "异常检测未检出稳健异常，报告按实际检出情况记录，不硬凑结论；下载后逐字节验过哈希。"
+      ],
+      "claims": [
+        {"text": "365 日合成数据分析：2025-07 最暖 15.51°C、2025-01 最冷 10.42°C（以 notes 为准）", "tokens": ["15.51", "10.42"]}
+      ]
+    }
+  },
+  "films": {
+    "story": {
+      "title": "从课堂到科研（主片）",
+      "beats": [
+        {"kind": "title", "lines": ["打开浏览器，实验就能开始。"]},
+        {"scene": "classroom", "clock": "08:30 课堂", "title": "走进课堂", "visuals": [{"src": "01.png"}, {"src": "02.png"}], "lines": [
+          "上课前，邀请发到班群，学生点开链接、同意加入，就进了课程。",
+          "课程页里实验已经列好，不用再四处找入口。"
+        ]},
+        {"scene": "classroom", "clock": "09:00 代码", "title": "当场写代码", "visuals": [{"src": "03.png"}, {"src": "04.png"}], "lines": [
+          "两整数求和，只交 main.cpp，先在终端跑自测，过了再提交。",
+          "第一次交错留下 0 分，改对后得到 100 分，两次记录都在。"
+        ]},
+        {"scene": "xv6", "clock": "10:30 xv6", "title": "操作系统实验", "visuals": [{"src": "01.png"}, {"src": "03.png"}], "lines": [
+          "改 student.c 里的一行，再编译内核和文件系统。",
+          "进入 QEMU，敲下 student，屏幕回出规定的那句 hello，逐字对上。"
+        ]},
+        {"scene": "network", "clock": "14:00 网络", "title": "自己组网", "visuals": [{"src": "02.png"}, {"src": "03.png"}], "lines": [
+          "在 client 上加一条静态路由，把流量指向 router，再查路由表确认生效。",
+          "平台只读核验实际配置，对了给满分；证据对不上，转人工复核。"
+        ]},
+        {"scene": "gpu", "clock": "16:00 GPU", "title": "把算力用起来", "visuals": [{"src": "terminal-training.mp4", "start": 0}, {"src": "07-prediction-grid.png", "crop": [0.02, 0, 0.98, 0.55]}], "lines": [
+          "先查设备：屏幕打出 Tesla P40，确认算力到位。",
+          "训练跑完 30 轮，359 个样本答对 355 个，结果文件下载下来逐项核对。"
+        ]},
+        {"scene": "ai", "clock": "20:00 AI", "title": "AI 研究助手", "visuals": [{"src": "05.mp4", "start": 0}, {"src": "02.png"}], "lines": [
+          "pi 先草拟脚本并在本机自测，操作者审完、独立核对均值，才送容器执行。",
+          "报告写明：7 月最暖 15.51°C，1 月最冷 10.42°C；异常未检出，不硬凑结论。"
+        ]},
+        {"kind": "closing", "clock": "22:00 成果保存", "title": "成果保存", "visuals": [{"src": "05.png", "scene": "classroom"}, {"src": "06.png", "scene": "classroom"}], "lines": [
+          "晚上十点，回到课程和工作区，成果文件都在，下载下来与当时输出对一遍。",
+          "一次规模实测：100 个独立账号全部就绪，同一时刻最多 43 个在运行，57 个排队——不是一百人同时运行。",
+          "打开官网亲手试一次。传感演示数据为合成，手写数字来自公开数据集，身份均为演示账号。"
+        ]}
+      ],
+      "claims": [
+        {"text": "100 个独立账号全部就绪，峰值 43 个在运行、57 个排队，非百人同跑", "tokens": ["100", "43"]}
+      ]
+    },
+    "classroom": {"title": "课堂与代码", "sceneFilms": ["classroom"]},
+    "xv6": {"title": "xv6 操作系统实验", "sceneFilms": ["xv6"]},
+    "network": {"title": "实验网络", "sceneFilms": ["network"]},
+    "gpu": {"title": "GPU 计算", "sceneFilms": ["gpu"]},
+    "ai": {"title": "AI 工作区", "sceneFilms": ["ai"]}
+  }
+}

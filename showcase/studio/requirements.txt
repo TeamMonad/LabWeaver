@@ -1,0 +1,7 @@
+# 隔离安装（不要装全局）：
+# python3 -m venv /var/tmp/lw-film/.venv
+# /var/tmp/lw-film/.venv/bin/pip install -r showcase/studio/requirements.txt
+pillow
+python-pptx
+imageio-ffmpeg
+piper-tts[zh]

@@ -1,0 +1,6 @@
+xv6 RISC-V 实验结果摘录
+本地复跑（同一 xv6-lab 镜像，2026-12-20）：正确程序 xv6-test 通过，输出 xv6-student: hello；
+起始模板输出 xv6-student: welcome 与期望不符；故意漏分号的程序编译失败（make Error 1）。
+QEMU 串口：xv6 kernel is booting -> init: starting sh -> $ student -> xv6-student: hello
+平台判定（dev study 日志）：两次 accepted，xv6 test state succeeded (exit 0)，均已释放（编号已脱敏）。
+评分器：smoke 与 filesystem 两用例各 50 分；编译错误/超时/无输出按对应项反馈，基础设施故障不记 0 分。

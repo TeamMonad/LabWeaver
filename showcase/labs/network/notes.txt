@@ -1,0 +1,7 @@
+逐帧说明（network）
+01 拓扑：client（192.168.40.3）—lan-a（192.168.40.0/24）—router（192.168.40.2/.50.2）—lan-b（192.168.50.0/24）—server（192.168.50.3）。真实结果：按实验规格绘制的真实拓扑示意，地址为教学子网。
+02 添加路由：在 client 用受限命令 route add 192.168.50.0/24 via 192.168.40.2，再 route show 复核。真实结果：命令为实验手册原文（编号用 CLIENT 占位）。
+03 正确满分：dev 验收中正确配置 verdict accepted、static_route passed、100/100。真实结果：平台只读核验受管路由，不看自述文字。
+04 失信转人工：对照回执 status manual_review、diagnosticCode invalid_evidence；此前一次尝试被 BLOCKED 后修正才通过。真实结果：证据不可信转人工复核，不自动给分。
+出处（非敏感）：实验任务规格与 dev 阶段三节点路由验收回执汇总（2026-12-16），不含资源编号、账号凭据或集群地址。
+复现：登记 SSH 公钥 → 找到 client 资源编号 → route show → route add（下一跳 192.168.40.2）→ route show 复核 → 写 report.txt 说明理由并提交。
