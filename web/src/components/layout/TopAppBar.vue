@@ -30,7 +30,7 @@
       >
         <SvgIcon :name="themeIcon" size="md" :aria-label="`主题：${themeStore.preference}`" />
       </button>
-      <RouterLink to="/help/student" class="icon-button" aria-label="帮助：使用手册" title="使用手册">
+      <RouterLink :to="helpPath" class="icon-button" aria-label="帮助：使用手册" title="使用手册">
         <SvgIcon name="help" size="md" aria-hidden="true" />
       </RouterLink>
       <span
@@ -104,6 +104,13 @@ watch(
   { immediate: true },
 )
 const userDisplayName = computed(() => (me.value.kind === 'success' && (me.value.data.displayName || me.value.data.username)) || '已登录用户')
+const helpPath = computed(() => {
+  if (me.value.kind !== 'success') return '/help/student'
+  const roles = me.value.data.roles
+  if (roles.includes('platform_admin')) return '/help/admin'
+  if (roles.includes('teacher')) return '/help/teacher'
+  return '/help/student'
+})
 const themeIcon = computed(() => {
   switch (themeStore.preference) {
     case 'light':

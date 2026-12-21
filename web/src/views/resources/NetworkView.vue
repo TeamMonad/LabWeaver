@@ -62,6 +62,12 @@
           <button type="button" class="text-button small" @click="selectedId = null">关闭</button>
         </div>
         <p>{{ networkDetail(selected) }}</p>
+        <dl v-if="selectedSubnet" class="subnet-facts">
+          <div><dt>网段 CIDR</dt><dd><code>{{ selectedSubnet.cidr }}</code></dd></div>
+          <div v-if="selectedSubnet.gateway"><dt>网关</dt><dd><code>{{ selectedSubnet.gateway }}</code></dd></div>
+          <div v-if="selectedSubnet.dns?.length"><dt>DNS</dt><dd><code>{{ selectedSubnet.dns.join(', ') }}</code></dd></div>
+          <div v-if="selectedSubnet.routes?.length"><dt>静态路由</dt><dd><code>{{ selectedSubnet.routes.map((r) => `${r.destination} -> ${r.gateway}`).join('；') }}</code></dd></div>
+        </dl>
         <div v-if="canWrite && (networkDeletable(selected) || deleteRetryable(selected, operation?.deleteOf))" class="actions">
           <button v-if="networkDeletable(selected)" type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete" @click="pendingDelete = selected">删除</button>
           <button v-else type="button" class="outlined-button small danger-button" :disabled="Boolean(operation)" data-testid="network-selected-delete-retry" @click="runDelete(selected)">重试删除</button>
@@ -217,9 +223,11 @@ const columns: DataTableColumn[] = [
 ]
 const networkList = computed(() => (networks.value.kind === 'success' ? networks.value.data : []))
 const computeById = computed(() => new Map(compute.value.map((resource) => [resource.resourceId, resource])))
-const topology = computed(() => buildTopology(compute.value, networkList.value, (id) => shortId(id, 8)))
+const shortEndpointId = (id: string) => (id.length <= 10 ? id : `${id.slice(0, 4)}…${id.slice(-4)}`)
+const topology = computed(() => buildTopology(compute.value, networkList.value, shortEndpointId))
 const links = computed(() => networkList.value.filter((network) => linkOf(network) !== null))
 const selected = computed(() => networkList.value.find((network) => network.resourceId === selectedId.value) ?? null)
+const selectedSubnet = computed(() => (selected.value ? subnetOf(selected.value) : null))
 const diff = computed(() => (linkDraft.value ? linkDiff(linkDraft.value, compute.value) : []))
 const transitional = computed(() => [...networkList.value, ...compute.value].some((resource) => resource.status === 'creating' || resource.status === 'deleting'))
 useVisiblePolling(() => load(true), transitional)
@@ -232,7 +240,7 @@ function networkKindLabel(network: Resource | null): string {
 }
 function endpointLabel(id: string): string {
   const resource = computeById.value.get(id)
-  return `${resource?.kind === 'vm' ? 'VM' : '容器'} ${shortId(id, 8)}`
+  return `${resource?.kind === 'vm' ? 'VM' : '容器'} ${shortEndpointId(id)}`
 }
 function networkDetail(network: Resource): string {
   const subnet = subnetOf(network)
@@ -423,4 +431,6 @@ watch(canWrite, (writable) => { if (writable && !clusterId.value) void loadClust
 .selected h3 { font: var(--md-sys-title-small); }
 .in-use { border: 1px solid var(--md-sys-color-error); }
 .in-use-list, .diff ul { display: grid; gap: var(--space-1); padding-left: var(--space-4); }
+.subnet-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-2); margin-top: var(--space-2); font: var(--md-sys-body-small); }
+.subnet-facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
 </style>

@@ -82,4 +82,10 @@ function onEdgeClick({ edge }: EdgeMouseEvent) {
 .network-topology :deep(.topology-node--creating), .network-topology :deep(.topology-node--deleting) {
   border-style: dashed;
 }
+.network-topology :deep(.vue-flow__edges) {
+  z-index: 2;
+}
+.network-topology :deep(.vue-flow__edge-labels) {
+  z-index: 3;
+}
 </style>

@@ -14,6 +14,19 @@
       </label>
       <button type="submit" class="outlined-button" :disabled="locked" data-testid="file-open">打开或新建</button>
     </form>
+    <div v-if="inputs.length > 1" class="quick-files" role="group" aria-label="必需提交文件快捷打开">
+      <span class="lw-hint">快捷打开：</span>
+      <button
+        v-for="file in inputs"
+        :key="file"
+        type="button"
+        class="text-button small"
+        :disabled="locked"
+        @click="quickOpen(file)"
+      >
+        <code>{{ file }}</code>
+      </button>
+    </div>
     <p class="lw-hint">资源根目录为 /workspace。请先保存文件，再提交；提交只使用资源上已保存的内容。</p>
     <DiagnosticBanner v-if="fileDiagnostic" :diagnostic="fileDiagnostic" :retryable="false" />
     <p role="status">{{ fileMessage }}</p>
@@ -52,6 +65,7 @@ import { idempotencyKey } from '@/utils/format'
 import { pathHint, pathsOf, validPaths } from '../teaching'
 
 const props = defineProps<{ resources: ResourceBinding[]; assignment: Assignment; release: Release }>()
+const emit = defineEmits<{ 'resource-change': [resourceId: string] }>()
 const router = useRouter()
 const id = useId()
 const inputs = props.release.snapshot.grader.inputPaths
@@ -175,12 +189,21 @@ async function submit() {
     submitting.value = false
   }
 }
+function quickOpen(target: string) {
+  if (locked.value) return
+  path.value = target
+  void readFile()
+}
 watch(draft, () => { if (dirty.value) fileMessage.value = '' })
-watch(resourceId, readFile, { immediate: true })
+watch(resourceId, (id) => {
+  emit('resource-change', id)
+  void readFile()
+}, { immediate: true })
 </script>
 <style scoped>
 .lw-form, .lw-field { min-inline-size: 0; grid-template-columns: minmax(0, 1fr); }
 .lw-field--wide { min-inline-size: min(100%, 14rem); }
 .code { font: 1rem/1.5 var(--md-sys-font-family-mono); tab-size: 4; }
 .submit { border-block-start: 1px solid var(--md-sys-color-outline-variant); padding-block-start: var(--space-3); }
+.quick-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 </style>

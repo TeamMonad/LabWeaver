@@ -251,10 +251,11 @@ async function addMember(user: DirectoryUser) {
 @media (max-width: 900px) {
 .layout { grid-template-columns: 1fr; }
 }
-.list-card, .detail-card { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.list-card, .detail-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-4); min-width: 0; overflow: hidden; }
 .list-card h2, .detail-card h2 { font: var(--md-sys-title-medium); }
 .detail-card h3 { font: var(--md-sys-title-small); }
-.create-form, .edit-form { display: grid; gap: var(--space-2); }
+.create-form, .edit-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.create-form :deep(.text-input), .edit-form :deep(.text-input), .create-form :deep(button) { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .member-search {
   display: grid;
   grid-template-columns: 1fr 180px auto;
@@ -282,16 +283,19 @@ async function addMember(user: DirectoryUser) {
 }
 .directory-user__name { display: grid; gap: 2px; }
 .directory-user__name span { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
-.project-list { display: grid; gap: var(--space-1); list-style: none; }
+.project-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); list-style: none; min-width: 0; }
 .project-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
+  min-width: 0;
   gap: 2px;
   padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--md-sys-shape-small);
   background: transparent;
   text-align: start;
+  overflow-wrap: anywhere;
 }
 .project-item.active, .project-item:hover {
   border-color: var(--md-sys-color-outline-variant);

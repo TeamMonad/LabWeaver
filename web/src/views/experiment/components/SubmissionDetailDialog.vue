@@ -20,7 +20,7 @@
       <section class="submission-section" aria-labelledby="submission-evaluations-title">
         <div class="section-header">
           <h3 id="submission-evaluations-title">评测</h3>
-          <button v-if="canEvaluate" type="button" class="outlined-button small" :disabled="evaluating" data-testid="submission-evaluate" @click="triggerEvaluation">再次评测（消耗一次）</button>
+          <button v-if="canEvaluate" type="button" class="outlined-button small" :disabled="evaluating" data-testid="submission-evaluate" @click="triggerEvaluation">{{ reevalLabel }}</button>
         </div>
         <p v-if="!attempts.length" class="lw-hint">{{ submission.status === 'freeze_failed' ? '冻结失败。请检查文件与资源后重新提交。' : '暂无评测记录。' }}</p>
         <ul v-else class="submission-evaluations">
@@ -121,6 +121,13 @@ import { APPEAL_STATUS_LABEL, EVALUATION_STATUS_LABEL, SUBMISSION_STATUS_LABEL, 
 const props = defineProps<{ open: boolean; submission: Submission; isStaff: boolean; archived: boolean; releases: Release[]; attempts: Evaluation[]; experimentId: string }>()
 const canEvaluate = computed(() => !props.isStaff && !props.archived && props.submission.status === 'frozen'
   && props.attempts.length > 0 && !props.attempts.some(e => evaluationInFlight(e.status) || isInvalidEvidence(e.diagnosticCode, e.status)))
+const evalLimit = computed(() => props.releases.find(r => r.id === props.submission.releaseId)?.snapshot.evalLimit ?? 0)
+const reevalLabel = computed(() => {
+  if (!evalLimit.value) return '再次评测（次数不限）'
+  const used = props.attempts.length
+  const remaining = Math.max(0, evalLimit.value - used)
+  return `再次评测（本提交已用 ${used} 次，上限 ${evalLimit.value}，约余 ${remaining} 次）`
+})
 const emit = defineEmits<{ close: []; resolved: [] }>()
 const router = useRouter()
 

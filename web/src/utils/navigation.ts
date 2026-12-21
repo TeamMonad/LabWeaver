@@ -68,13 +68,26 @@ export interface NavigationReader {
 export const PLATFORM_ADMIN_ROLE = 'platform_admin'
 export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
   {
-    id: 'sandbox',
-    label: 'Sandbox',
-    basePath: '/sandboxes',
-    deployedIn: ['sandbox', 'full'],
+    id: 'experiment',
+    label: '实验',
+    basePath: '/experiments',
+    deployedIn: ['full'],
     requiresPlatformAdmin: false,
     items: [
-      { id: 'sandbox-sessions', label: 'Sandbox 会话', description: '创建会话、上传文件、运行命令和发布产物', path: '/sandboxes', icon: 'terminal', keywords: ['sandbox', '沙箱', '会话', '执行'], projectScoped: true },
+      { id: 'experiment-courses', label: '课程', description: '我加入或任教的课程：成员、小组、分班、邀请码、名单导入与课程实验', path: '/experiments/courses', icon: 'assignment', keywords: ['course', '课程', '教学', '成员', '小组', '分班', '邀请', '名单'] },
+      { id: 'experiment-experiments', label: '实验', description: '实验的发布、作业、延期与成绩册；学生在此提交并查看评测', path: '/experiments/experiments', icon: 'play_circle', keywords: ['experiment', '实验', '发布', '作业', '延期', '成绩', '提交', '评测'] },
+      { id: 'experiment-evaluations', label: '评测', description: '全平台评测记录：查看判定与证据、触发重评、取消排队中的评测', path: '/experiments/evaluations', icon: 'monitoring', keywords: ['evaluation', '评测', '判定', '证据', '重评', '取消', 'verdict'] },
+    ],
+  },
+  {
+    id: 'workspace',
+    label: 'Workspace',
+    basePath: '/workspaces',
+    deployedIn: ['full'],
+    requiresPlatformAdmin: false,
+    items: [
+      { id: 'workspace-list', label: '工作区', description: '从模板创建多机开发工作区，管理成员机器、升级模板并删除', path: '/workspaces', icon: 'apps', keywords: ['workspace', '工作区', '开发环境', '共享目录', '升级'], projectScoped: true },
+      { id: 'workspace-templates', label: '模板', description: '查看平台、项目和课程模板及版本，维护自己的私有模板', path: '/workspaces/templates', icon: 'layers', keywords: ['template', '模板', '版本', '可见性', '私有'] },
     ],
   },
   {
@@ -92,26 +105,13 @@ export const NAVIGATION_SCENARIOS: readonly NavigationScenario[] = [
     ],
   },
   {
-    id: 'workspace',
-    label: 'Workspace',
-    basePath: '/workspaces',
-    deployedIn: ['full'],
+    id: 'sandbox',
+    label: 'Sandbox',
+    basePath: '/sandboxes',
+    deployedIn: ['sandbox', 'full'],
     requiresPlatformAdmin: false,
     items: [
-      { id: 'workspace-list', label: '工作区', description: '从模板创建多机开发工作区，管理成员机器、升级模板并删除', path: '/workspaces', icon: 'apps', keywords: ['workspace', '工作区', '开发环境', '共享目录', '升级'], projectScoped: true },
-      { id: 'workspace-templates', label: '模板', description: '查看平台、项目和课程模板及版本，维护自己的私有模板', path: '/workspaces/templates', icon: 'layers', keywords: ['template', '模板', '版本', '可见性', '私有'] },
-    ],
-  },
-  {
-    id: 'experiment',
-    label: '实验',
-    basePath: '/experiments',
-    deployedIn: ['full'],
-    requiresPlatformAdmin: false,
-    items: [
-      { id: 'experiment-courses', label: '课程', description: '我加入或任教的课程：成员、小组、分班、邀请码、名单导入与课程实验', path: '/experiments/courses', icon: 'assignment', keywords: ['course', '课程', '教学', '成员', '小组', '分班', '邀请', '名单'] },
-      { id: 'experiment-experiments', label: '实验', description: '实验的发布、作业、延期与成绩册；学生在此提交并查看评测', path: '/experiments/experiments', icon: 'play_circle', keywords: ['experiment', '实验', '发布', '作业', '延期', '成绩', '提交', '评测'] },
-      { id: 'experiment-evaluations', label: '评测', description: '全平台评测记录：查看判定与证据、触发重评、取消排队中的评测', path: '/experiments/evaluations', icon: 'monitoring', keywords: ['evaluation', '评测', '判定', '证据', '重评', '取消', 'verdict'] },
+      { id: 'sandbox-sessions', label: 'Sandbox 会话', description: '创建会话、上传文件、运行命令和发布产物', path: '/sandboxes', icon: 'terminal', keywords: ['sandbox', '沙箱', '会话', '执行'], projectScoped: true },
     ],
   },
   {

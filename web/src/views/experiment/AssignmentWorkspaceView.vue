@@ -1,39 +1,81 @@
 <template>
   <div class="lw-page">
     <header class="lw-page-header">
-      <RouterLink :to="`/experiments/experiments/${experimentId}`">返回实验</RouterLink>
-      <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看我的成绩</RouterLink>
-      <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'submissions' } }">查看提交与评测</RouterLink>
+      <div class="lw-actions">
+        <RouterLink :to="`/experiments/experiments/${experimentId}`">← 返回实验</RouterLink>
+        <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'gradebook' } }">查看我的成绩</RouterLink>
+        <RouterLink v-if="release" :to="{ path: `/experiments/experiments/${experimentId}`, query: { tab: 'submissions' } }">查看提交与评测</RouterLink>
+      </div>
       <h1>作业工作区</h1>
       <p v-if="release">v{{ release.version }} · {{ release.snapshot.title }} · 截止 {{ formatTimestamp(release.snapshot.dueAt) }}</p>
     </header>
-    <p v-if="release" class="lw-pre">{{ release.snapshot.instructions }}</p>
-    <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="load" />
-    <section v-else-if="!workspace" class="md-card lw-card">
-      <h2>工作区进度</h2>
-      <p role="status" data-testid="assignment-workspace-state">{{ progress }}</p>
-      <p v-if="hint" class="lw-hint">{{ hint }}</p>
-      <progress v-if="waiting" aria-label="等待工作区" />
-      <div class="lw-actions">
-        <RouterLink v-if="stopped && assignment?.workspaceId" class="outlined-button" :to="{ path: `/workspaces/${assignment.workspaceId}`, query: { projectId: assignment.projectId } }" data-testid="assignment-stopped">查看工作区详情</RouterLink>
-        <button type="button" class="text-button" :disabled="loading" @click="load">刷新状态</button>
+    <div :class="['workbench', { 'workbench--split': release && workspace && ready.length > 0 }]">
+      <section v-if="release" class="md-card lw-card instructions-pane" aria-labelledby="assignment-instructions-title">
+        <div class="lw-actions pane-header">
+          <h2 id="assignment-instructions-title">实验指导书</h2>
+          <button type="button" class="text-button small" data-testid="toggle-instructions" @click="instructionsOpen = !instructionsOpen">{{ instructionsOpen ? '收起' : '展开' }}</button>
+        </div>
+        <div v-show="instructionsOpen" class="instructions-body">
+          <p class="lw-pre">{{ release.snapshot.instructions }}</p>
+          <p v-if="release.snapshot.grader?.inputPaths?.length" class="lw-hint">
+            需提交文件：<code>{{ release.snapshot.grader.inputPaths.join('、') }}</code> · {{ release.snapshot.evalLimit ? `最多评测 ${release.snapshot.evalLimit} 次` : '评测次数不限' }}
+          </p>
+        </div>
+      </section>
+      <div class="work-pane">
+        <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" @retry="load" />
+        <section v-else-if="!workspace" class="md-card lw-card">
+          <h2>工作区进度</h2>
+          <p role="status" data-testid="assignment-workspace-state">{{ progress }}</p>
+          <p v-if="hint" class="lw-hint">{{ hint }}</p>
+          <progress v-if="waiting" aria-label="等待工作区" />
+          <div class="lw-actions">
+            <RouterLink v-if="stopped && assignment?.workspaceId" class="outlined-button" :to="{ path: `/workspaces/${assignment.workspaceId}`, query: { projectId: assignment.projectId } }" data-testid="assignment-stopped">查看工作区详情</RouterLink>
+            <button type="button" class="text-button" :disabled="loading" @click="load">刷新状态</button>
+          </div>
+          <p v-if="history && release" class="lw-hint">返回实验，在「提交与评测」查看历史记录。如需继续操作，请在「我的作业」核对 v{{ release.version }} 的最新状态。</p>
+        </section>
+        <section v-else-if="assignment && release" class="md-card lw-card">
+          <div class="lw-actions pane-header">
+            <h2>{{ workspace.name }}</h2>
+            <div class="lw-actions">
+              <button
+                v-if="ready.length"
+                type="button"
+                class="tonal-button small"
+                data-testid="assignment-terminal-toggle"
+                @click="terminalOpen = !terminalOpen"
+              >
+                {{ terminalOpen ? '收起终端' : '打开终端' }}
+              </button>
+              <RouterLink class="text-button small" :to="workspaceDetailLink(workspace.id, assignment.projectId)">工作区详情</RouterLink>
+            </div>
+          </div>
+          <p v-if="!ready.length" role="status">{{ progress }}</p>
+          <ul v-if="unavailable.length" class="failures">
+            <li v-for="message in unavailable" :key="message">{{ message }}</li>
+          </ul>
+          <div v-if="!ready.length" class="lw-actions">
+            <button type="button" class="text-button" :disabled="loading" @click="load">刷新资源</button>
+          </div>
+          <AssignmentEditor
+            v-else
+            :key="workspace.id"
+            :resources="ready"
+            :assignment="assignment"
+            :release="release"
+            @resource-change="activeResourceId = $event"
+          />
+          <section v-if="terminalOpen && activeTerminalId" class="embedded-terminal" aria-label="作业终端" data-testid="assignment-embedded-terminal">
+            <div class="lw-actions pane-header">
+              <h3>终端 · <code>{{ activeTerminalLabel }}</code></h3>
+              <button type="button" class="text-button small" @click="terminalOpen = false">隐藏终端</button>
+            </div>
+            <WorkspaceTerminal :key="activeTerminalId" :resource-id="activeTerminalId" />
+          </section>
+        </section>
       </div>
-      <p v-if="history && release" class="lw-hint">返回实验，在「提交与评测」查看历史记录。如需继续操作，请在「我的作业」核对 v{{ release.version }} 的最新状态。</p>
-    </section>
-    <section v-else-if="assignment && release" class="md-card lw-card">
-      <div class="lw-actions">
-        <h2>{{ workspace.name }}</h2>
-        <RouterLink :to="{ path: `/workspaces/${workspace.id}`, query: { projectId: assignment.projectId } }">查看工作区详情</RouterLink>
-      </div>
-      <p v-if="!ready.length" role="status">{{ progress }}</p>
-      <ul v-if="unavailable.length" class="failures">
-        <li v-for="message in unavailable" :key="message">{{ message }}</li>
-      </ul>
-      <div v-if="!ready.length" class="lw-actions">
-        <button type="button" class="text-button" :disabled="loading" @click="load">刷新资源</button>
-      </div>
-      <AssignmentEditor v-else :key="workspace.id" :resources="ready" :assignment="assignment" :release="release" />
-    </section>
+    </div>
   </div>
 </template>
 <script setup lang="ts">
@@ -49,6 +91,7 @@ import { resourceStateLabel } from '@/utils/workspace'
 import { ASSIGNMENT_STATUS_LABEL, assignmentProgress, assignmentWaiting, assignmentWorkspaceHint, canRestoreAssignment } from './labels'
 import { useCourseRole } from './useCourseRole'
 import AssignmentEditor from './components/AssignmentEditor.vue'
+import WorkspaceTerminal from '@/views/workspace/WorkspaceTerminal.vue'
 
 const route = useRoute()
 const experimentId = computed(() => String(route.params.experimentId))
@@ -58,6 +101,20 @@ const release = shallowRef<Release>()
 const workspace = shallowRef<Workspace>()
 const ready = shallowRef<ResourceBinding[]>([])
 const unavailable = shallowRef<string[]>([])
+const instructionsOpen = ref(true)
+const terminalOpen = ref(false)
+const activeResourceId = ref('')
+const activeTerminalId = computed(() => {
+  if (activeResourceId.value && ready.value.some(r => r.resourceId === activeResourceId.value)) return activeResourceId.value
+  return ready.value[0]?.resourceId ?? ''
+})
+const activeTerminalLabel = computed(() => ready.value.find(r => r.resourceId === activeTerminalId.value)?.logicalName ?? '')
+function workspaceDetailLink(workspaceId: string, projectId: string) {
+  return {
+    path: `/workspaces/${workspaceId}`,
+    query: { projectId, fromExperiment: experimentId.value, fromAssignment: assignmentId.value },
+  }
+}
 const courseId = ref<string | null>(null)
 const { role, roleState, load: loadRole, onScopeChanged, reset: resetRole } = useCourseRole(() => courseId.value)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
@@ -221,6 +278,29 @@ watch([experimentId, assignmentId], reload, { immediate: true })
 </script>
 <style scoped>
 .lw-page { grid-template-columns: minmax(0, 1fr); }
+.workbench { display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1120px) {
+  .workbench--split {
+    grid-template-columns: minmax(280px, 34%) minmax(0, 1fr);
+    align-items: start;
+  }
+  .workbench--split .instructions-pane {
+    position: sticky;
+    top: calc(var(--app-top-bar-height) + var(--space-4));
+    max-height: calc(100vh - var(--app-top-bar-height) - var(--space-8));
+    overflow-y: auto;
+  }
+}
+.work-pane { display: grid; gap: var(--space-4); min-width: 0; }
+.instructions-pane, .instructions-body { display: grid; gap: var(--space-2); min-width: 0; }
+.pane-header { align-items: center; justify-content: space-between; }
 h2 { overflow-wrap: anywhere; margin-inline-end: auto; }
+.embedded-terminal {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.embedded-terminal h3 { font: var(--md-sys-title-small); }
 .failures { padding-inline-start: 1em; }
 </style>

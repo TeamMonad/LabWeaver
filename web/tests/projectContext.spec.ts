@@ -742,7 +742,7 @@ describe('AppShell project context', () => {
       expect(quick[2].text()).toContain('先创建或加入项目，再启动环境')
       // Every other authorized entry keeps its original order, exactly once.
       expect(groups[1].findAll('a.entry').map((link) => link.get('strong').text())).toEqual([
-        'Sandbox 会话', '虚拟机', '任务', '网络', '资源申请', '项目镜像', '工作区', '模板', '评测',
+        '评测', '工作区', '模板', '虚拟机', '任务', '网络', '资源申请', '项目镜像', 'Sandbox 会话',
         '个人资料', 'SSH 公钥', '实验网络', '访问令牌', '通知', 'CLI 下载',
       ])
       expect(wrapper.findAll('.home-view h1')).toHaveLength(1)

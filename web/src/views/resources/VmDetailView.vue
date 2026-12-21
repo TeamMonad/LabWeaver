@@ -59,6 +59,15 @@
               <code>{{ command }}</code>
               <CopyButton v-if="access?.user" :text="command" label="复制命令" aria-label="复制 SSH 登录命令" />
             </p>
+            <details v-if="sshConfigCommand" class="vscode-guide" data-testid="vm-vscode-guide">
+              <summary>使用 VS Code Remote-SSH / ~/.ssh/config 连接</summary>
+              <p class="hint">安装 <code>lw</code> CLI（支持 Windows / macOS / Linux）并配置好 <code>LABWEAVER_BASE_URL</code> 与 <code>LABWEAVER_TOKEN</code> 后，运行以下命令生成可直接粘贴到 <code>~/.ssh/config</code> 的配置：</p>
+              <p class="vscode-command">
+                <code>{{ sshConfigCommand }}</code>
+                <CopyButton v-if="access?.user" :text="sshConfigCommand" label="复制命令" aria-label="复制生成 SSH 配置命令" />
+              </p>
+              <p class="hint">保存后在 VS Code 的 Remote-SSH 中选择主机 <code>lw-{{ data.resourceId }}</code> 即可直连开发，无需公网 IP 或 VPN。</p>
+            </details>
             <p class="hint"><code>--</code> 之后的参数原样交给 ssh，例如 <code>-L 8080:localhost:80 -N</code> 转发端口。能建立隧道不代表拥有机内公钥；viewer 不能建立隧道。</p>
           </div>
         </section>
@@ -141,6 +150,11 @@ const operation = ref<{ statusUrl: string; label: string } | null>(null)
 const spec = computed(() => (vm.value.kind === 'success' ? vmSpecOf(vm.value.data) : null))
 const access = computed(() => vm.value.kind === 'success' ? vmSshAccess(vm.value.data) : null)
 const command = computed(() => vm.value.kind === 'success' && access.value ? sshHint(vm.value.data.resourceId, access.value.user) : null)
+const sshConfigCommand = computed(() => {
+  if (vm.value.kind !== 'success') return null
+  const user = access.value?.user
+  return `lw ssh-config ${vm.value.data.resourceId}${user ? ` --user ${user}` : ''}`
+})
 const agentConnected = computed(() => vm.value.kind === 'success' && vm.value.data.conditions.some((item) => item.type === 'AgentConnected' && item.status === 'True'))
 const keysSynchronized = computed(() => vm.value.kind === 'success' && vm.value.data.conditions.some((item) => item.type === 'AccessCredentialsSynchronized' && item.status === 'True'))
 const transitional = computed(() => vm.value.kind === 'success' && ['creating', 'deleting'].includes(vm.value.data.status))
@@ -234,6 +248,16 @@ watch(resourceId, () => {
 }
 .facts dt { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-label-medium); }
 .ssh-hint { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
+.vscode-guide {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
+}
+.vscode-guide summary { cursor: pointer; font: var(--md-sys-title-small); color: var(--md-sys-color-primary); }
+.vscode-command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .ssh-hint h2 { font: var(--md-sys-title-small); }
 .command {
   display: flex;

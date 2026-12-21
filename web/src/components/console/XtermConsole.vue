@@ -121,6 +121,8 @@ onBeforeUnmount(() => {
   height: 460px;
   min-height: 280px;
   max-height: 80vh;
+  padding: var(--space-2);
+  box-sizing: border-box;
   resize: vertical;
   border-radius: var(--md-sys-shape-medium);
   overflow: hidden;
@@ -129,8 +131,6 @@ onBeforeUnmount(() => {
 .xterm-host {
   width: 100%;
   height: 100%;
-  padding: var(--space-2);
-  box-sizing: border-box;
   overflow: hidden;
 }
 @media (max-width: 599px) {

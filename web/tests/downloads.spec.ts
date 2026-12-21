@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import DownloadsView from '@/views/DownloadsView.vue'
 import { loadDownloadManifest } from '@/utils/downloads'
 
@@ -15,7 +15,7 @@ describe('DownloadsView', () => {
   afterEach(() => { load.mockReset() })
   it('shows the install command for the packaged version', async () => {
     load.mockResolvedValue(manifest)
-    const wrapper = mount(DownloadsView)
+    const wrapper = mount(DownloadsView, { global: { stubs: { RouterLink: RouterLinkStub } } })
     expect(wrapper.find('[data-testid="downloads-loading"]').exists()).toBe(true)
     await flushPromises()
     expect(wrapper.find('[data-testid="downloads-install-command"]').text()).toContain('/downloads/labweaver-cli-0.2.0.tgz')
@@ -24,7 +24,7 @@ describe('DownloadsView', () => {
   })
   it('explains a missing manifest and retries', async () => {
     load.mockRejectedValueOnce(new Error('下载清单返回 HTTP 404')).mockResolvedValueOnce(manifest)
-    const wrapper = mount(DownloadsView)
+    const wrapper = mount(DownloadsView, { global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
     const error = wrapper.find('[data-testid="downloads-error"]')
     expect(error.text()).toContain('HTTP 404')

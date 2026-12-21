@@ -31,6 +31,9 @@
     <section class="md-card lw-card client-card" aria-labelledby="client-title">
       <h2 id="client-title">安装客户端并登录</h2>
       <p>开发（dev）、测试（test）和生产（prod）的实验网络相互独立。请使用当前门户的登录地址，不要套用其他环境的命令。</p>
+      <p class="tailscale-warning" role="note" data-testid="tailscale-overwrite-warning">
+        <strong>注意：</strong>如果本机已登录个人或公司的 Tailscale 账号，直接运行 <code>tailscale up --login-server ...</code> 会切换并断开原有网络。建议先确认是否只需 SSH/VS Code 连接虚拟机（此时优先使用 <RouterLink to="/downloads">lw vm ssh</RouterLink>，无需 VPN），或使用 <code>tailscale login --login-server ...</code> 添加独立配置并通过 <code>tailscale switch</code> 切换。
+      </p>
       <template v-if="loginServer">
         <p class="command">本站登录地址：<code>{{ loginServer }}</code><CopyButton :text="loginServer" label="复制登录地址" aria-label="复制登录地址" /></p>
         <p>安装对应系统的 Tailscale 客户端，按以下说明连接 Headscale。用当前平台账号完成浏览器授权后，刷新「我的设备」确认接入。</p>
@@ -138,5 +141,12 @@ void load()
 .command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-1); }
 .client-card, .client-steps, .client-steps li { min-inline-size: 0; overflow-wrap: anywhere; }
 .command code { padding: var(--space-1) var(--space-2); border-radius: var(--md-sys-shape-small); background: var(--md-sys-color-surface-container-low); font-family: var(--md-sys-font-family-mono); }
+.tailscale-warning {
+  padding: var(--space-3);
+  border-inline-start: 3px solid var(--md-sys-color-tertiary);
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
+  font: var(--md-sys-body-small);
+}
 .danger-text { color: var(--md-sys-color-error); }
 </style>

@@ -11,6 +11,7 @@
         <div class="lw-field">
           <label for="ssh-public-key" class="lw-field-label">OpenSSH 公钥（一行）</label>
           <span id="ssh-key-privacy">只填写 <code>.pub</code> 文件的内容，例如 <code>~/.ssh/id_ed25519.pub</code>。私钥必须留在本机，切勿上传或粘贴。</span>
+          <span class="keygen-hint">还没有密钥？在本机终端运行：<code class="lw-mono">ssh-keygen -t ed25519</code><CopyButton text="ssh-keygen -t ed25519" label="复制生成命令" aria-label="复制生成 SSH 密钥命令" /></span>
           <textarea
             id="ssh-public-key"
             v-model="publicKey"
@@ -68,6 +69,7 @@ import { addSshKey, deleteSshKey, listSshKeys } from '@labweaver/client-sdk'
 import type { SshKey } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import CopyButton from '@/components/common/CopyButton.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
 import DiagnosticBanner from '@/components/common/DiagnosticBanner.vue'
 import { diagnosticFromError, type AsyncState, type DiagnosticViewModel } from '@/types/async'
@@ -127,3 +129,13 @@ async function remove() {
 }
 onMounted(load)
 </script>
+<style scoped>
+.keygen-hint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-body-small);
+}
+</style>

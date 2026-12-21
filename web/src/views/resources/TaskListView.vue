@@ -86,7 +86,7 @@
           <input type="checkbox" disabled data-testid="task-gpu" />
           <span>使用 GPU（本部署不可用）</span>
         </label>
-        <p class="hint" data-testid="task-gpu-hint">任务运行在 gVisor 中，本部署的 GPU 在 gVisor 下不可用，带 GPU 的任务会被拒绝（<code>capability_unavailable</code>）。需要 GPU 时请使用 GPU 规格的 Sandbox 会话或直通 GPU 的 VM。</p>
+        <p class="hint" data-testid="task-gpu-hint">任务运行在 gVisor 中，本部署的 GPU 在 gVisor 下不可用，带 GPU 的任务会被拒绝（<code>capability_unavailable</code>）。需要 GPU 时请在「虚拟机」页创建直通 GPU 的 VM（若平台已开通 GPU 节点组），或联系平台管理员确认可用算力规格。</p>
         <fieldset class="field">
           <legend class="field-label">环境变量（可选）</legend>
           <div v-for="row in form.env" :key="row.key" class="row-editor">

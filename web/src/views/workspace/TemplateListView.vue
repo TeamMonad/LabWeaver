@@ -32,6 +32,10 @@
             <span class="hint">名称</span>
             <input v-model.trim="search" class="text-input" placeholder="搜索模板名称" data-testid="tpl-search" />
           </label>
+          <label class="filter-checkbox">
+            <input v-model="hideTestTemplates" type="checkbox" data-testid="tpl-hide-test" />
+            <span class="hint">隐藏测试残留</span>
+          </label>
           <button
             type="button"
             class="text-button small"
@@ -57,8 +61,10 @@
             <template #sharedDirectory="{ row }">{{ sharedDirectoryLabel(row.latest) }}</template>
             <template #createdAt="{ row }">{{ formatTimestamp(row.latest.createdAt) }}</template>
             <template #actions="{ row }">
-              <RouterLink v-if="targetProject(row.latest)" :to="createLink(row.latest)" :aria-label="`用${templateVersionLabel(row.latest)}创建工作区`">创建工作区</RouterLink>
-              <button v-if="canEdit(row.latest)" type="button" class="text-button small" data-testid="tpl-new-version" @click="openEditor(row)">发布新版本</button>
+              <span class="tpl-actions">
+                <RouterLink v-if="targetProject(row.latest)" class="nowrap" :to="createLink(row.latest)" :aria-label="`用${templateVersionLabel(row.latest)}创建工作区`">创建工作区</RouterLink>
+                <button v-if="canEdit(row.latest)" type="button" class="text-button small nowrap" data-testid="tpl-new-version" @click="openEditor(row)">发布新版本</button>
+              </span>
             </template>
           </DataTable>
         </template>
@@ -109,7 +115,7 @@
           <div><dt>版本 ID</dt><dd><code>{{ detailVersion.id }}</code></dd></div>
         </dl>
         <section v-if="detailVersion" class="tpl-resources" aria-label="模板机器">
-          <h3>机器（{{ detailVersion.resources.length }}）</h3>
+          <h3>{{ detailMachines.length && detailNetworks.length ? `机器（${detailMachines.length}）· 网络（${detailNetworks.length}）` : `成员（${detailVersion.resources.length}）` }}</h3>
           <ul v-if="detailVersion.resources.length > 0">
             <li v-for="resource in detailVersion.resources" :key="resource.name" :data-testid="`tpl-resource-${resource.name}`">
               <code>{{ resource.name }}</code> · {{ resourceKindLabel(resource.kind) }}
@@ -185,6 +191,8 @@ import TemplateEditorDialog from './TemplateEditorDialog.vue'
 const templates = ref<AsyncState<TemplateGroup[]>>({ kind: 'idle' })
 const visibility = ref('')
 const search = ref('')
+const hideTestTemplates = ref(true)
+const TEST_TEMPLATE_PATTERN = /^(partial|upgrade|managed-network)-[0-9a-f]{8}/i
 const detailOpen = ref(false)
 const detailGroup = ref<TemplateGroup | null>(null)
 const detailVersionId = ref('')
@@ -237,10 +245,13 @@ const columns = computed<DataTableColumn[]>(() => (canPublish.value ? [...baseCo
 const loading = computed(() => templates.value.kind === 'loading')
 
 const detailVersion = computed(() => detailGroup.value?.versions.find((version) => version.id === detailVersionId.value) ?? null)
+const detailMachines = computed(() => (detailVersion.value?.resources ?? []).filter((r) => r.kind !== 'network'))
+const detailNetworks = computed(() => (detailVersion.value?.resources ?? []).filter((r) => r.kind === 'network'))
 function filtered(groups: readonly TemplateGroup[]): TemplateGroup[] {
   return groups.filter((group) => {
     if (group.latest.visibility === 'course' && !taught.value.has(group.latest.ownerId ?? '')) return false
     if (visibility.value && (group.latest.visibility ?? 'platform') !== visibility.value) return false
+    if (hideTestTemplates.value && !search.value && TEST_TEMPLATE_PATTERN.test(group.name)) return false
     if (search.value && !group.name.toLowerCase().includes(search.value.toLowerCase())) return false
     return true
   })
@@ -301,6 +312,9 @@ watch(sessionEpoch, (_, previous) => {
 .tpl-resources, .tpl-resources ul, .tpl-resources li, .facts dd, .tpl-field { min-inline-size: 0; overflow-wrap: anywhere; }
 .list-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .filter-field { display: grid; gap: var(--space-1); }
+.filter-checkbox { display: inline-flex; align-items: center; gap: var(--space-1); padding-bottom: 6px; white-space: nowrap; }
+.tpl-actions { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2); }
+.nowrap { white-space: nowrap; }
 .link-button { border: none; background: none; padding: 0; color: var(--md-sys-color-primary); font: inherit; cursor: pointer; text-align: start; }
 .tpl-field { display: grid; gap: var(--space-1); }
 .tpl-field-label { font: var(--md-sys-label-medium); }

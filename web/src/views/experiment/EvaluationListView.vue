@@ -25,6 +25,7 @@
         <template #success="{ data }">
           <DataTable :columns="columns" :rows="filtered(data)" aria-label="评测列表" interactive @row-click="open">
             <template #id="{ row }"><button type="button" class="text-button" @click.stop="open(row)">{{ shortId(row.id) }}</button></template>
+            <template #experiment="{ row }">{{ experimentTitle(row.experimentId) }}</template>
             <template #submissionId="{ row }"><code class="lw-mono">{{ shortId(row.submissionId) }}</code></template>
             <template #status="{ row }">
               <GcpStatusPill :state="row.status" :label="EVALUATION_STATUS_LABEL[row.status] ?? row.status" size="sm" />
@@ -47,7 +48,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { experimentListEvaluations } from '@labweaver/client-sdk'
+import { experimentList, experimentListEvaluations } from '@labweaver/client-sdk'
 import type { Evaluation } from '@labweaver/client-sdk'
 import AsyncStateView from '@/components/common/AsyncStateView.vue'
 import DataTable, { type DataTableColumn } from '@/components/common/DataTable.vue'
@@ -65,9 +66,25 @@ const submissionFilter = ref('')
 const polling = computed(() => items.value.some(item => evaluationInFlight(item.status)))
 useVisiblePolling(refresh, polling, 5000, 15000)
 
+const experimentNames = ref(new Map<string, string>())
+async function loadExperimentNames() {
+  try {
+    const result = await experimentList({ query: { limit: 100 } })
+    if (!result.error && result.data?.items) {
+      experimentNames.value = new Map(result.data.items.map((item) => [item.id, item.title]))
+    }
+  } catch {
+    // Non-critical enrichment: table falls back to short UUID.
+  }
+}
+function experimentTitle(id: string | undefined): string {
+  if (!id) return '—'
+  return experimentNames.value.get(id) ?? shortId(id)
+}
 const loading = computed(() => evaluations.value.kind === 'loading')
 const columns: DataTableColumn[] = [
   { key: 'id', title: '评测 ID' },
+  { key: 'experiment', title: '实验' },
   { key: 'submissionId', title: '提交' },
   { key: 'status', title: '状态' },
   { key: 'verdict', title: '判定' },
@@ -93,7 +110,10 @@ function open(evaluation: Evaluation) {
   void router.push({ path: `/experiments/evaluations/${evaluation.id}` })
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadExperimentNames()
+})
 </script>
 
 <style scoped>

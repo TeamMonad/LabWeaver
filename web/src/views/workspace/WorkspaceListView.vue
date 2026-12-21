@@ -84,7 +84,7 @@
           <select :id="`${id}-template`" v-model="form.templateVersionId" class="text-input" name="template" data-testid="ws-create-template" :disabled="submitting || loadingTemplates" @change="submitDiagnostic = null">
             <option value="">不使用模板（只有项目共享目录）</option>
             <option v-if="form.templateVersionId && !selected" :value="form.templateVersionId" disabled>{{ loadingTemplates ? '正在加载模板…' : '所选模板不可用，请重新选择' }}</option>
-            <option v-for="version in templateVersions" :key="version.id" :value="version.id">{{ templateVersionLabel(version) }} · {{ templateVisibilityLabel(version.visibility) }}</option>
+            <option v-for="version in selectableTemplates" :key="version.id" :value="version.id">{{ templateVersionLabel(version) }} · {{ templateVisibilityLabel(version.visibility) }}</option>
           </select>
         </label>
         <DiagnosticBanner v-if="templateError" :diagnostic="templateError" :retryable="true" @retry="loadTemplateOptions" />
@@ -157,6 +157,8 @@ const clusterUnknown = computed(() => clusters.value.find((cluster) => cluster.i
 const nameError = ref('')
 const nameField = ref<HTMLInputElement>()
 const selected = computed(() => templateVersions.value.find((item) => item.id === form.templateVersionId))
+const TEST_TEMPLATE_PATTERN = /^(partial|upgrade|managed-network)-[0-9a-f]{8}/i
+const selectableTemplates = computed(() => templateVersions.value.filter((v) => v.id === form.templateVersionId || !TEST_TEMPLATE_PATTERN.test(v.name)))
 const parameters = computed(() => Object.entries(selected.value?.parameters ?? {}))
 const parameterDrafts = reactive(new Map<string, Record<string, string>>())
 const parameterInputs = computed(() => parameterDrafts.get(form.templateVersionId)!)

@@ -6,6 +6,40 @@
     </header>
 
     <DiagnosticBanner v-if="me.kind === 'error'" :diagnostic="me.diagnostic" @retry="loadMe()" />
+    <section class="md-card lw-card" aria-labelledby="course-list-title">
+      <div class="course-list-header">
+        <h2 id="course-list-title">课程列表</h2>
+        <label class="course-term-filter">
+          <span class="lw-field-label">按学期筛选</span>
+          <input v-model.trim="termFilter" class="text-input" placeholder="全部学期" data-testid="course-term-filter" />
+        </label>
+        <button type="button" class="text-button small" :disabled="loading" @click="load">刷新</button>
+      </div>
+      <AsyncStateView :state="courses" empty-text="还没有课程。可通过下方邀请链接与邀请码加入课程。" @retry="load">
+        <template #success="{ data }">
+          <DataTable :columns="columns" :rows="filtered(data)" aria-label="课程列表" interactive @row-click="open">
+            <template #name="{ row }">
+              <RouterLink :to="detailLink(row)" class="course-link" @click.stop>{{ row.name }}</RouterLink>
+            </template>
+            <template #term="{ row }">{{ row.term ?? '—' }}</template>
+            <template #status="{ row }">
+              <GcpStatusPill
+                :state="row.archivedAt ? 'archived' : 'active'"
+                :label="row.archivedAt ? '已归档' : '进行中'"
+                size="sm"
+                data-testid="course-status"
+              />
+            </template>
+            <template #concurrencyCap="{ row }">{{ row.concurrencyCap }}</template>
+            <template #group="{ row }">{{ groupText(row) }}</template>
+            <template #invite="{ row }">
+              <span :data-testid="`course-invite-${row.id}`">{{ row.inviteEnabled ? '已开启' : '未开启' }}</span>
+            </template>
+          </DataTable>
+        </template>
+      </AsyncStateView>
+    </section>
+
     <section class="md-card lw-card" aria-labelledby="join-title">
       <h2 id="join-title">加入课程</h2>
       <form class="lw-form" aria-labelledby="join-title" method="post" @submit.prevent="joinCourse">
@@ -69,40 +103,6 @@
           <button type="submit" class="filled-button" :disabled="submitting" data-testid="course-submit">创建课程</button>
         </div>
       </form>
-    </section>
-
-    <section class="md-card lw-card" aria-labelledby="course-list-title">
-      <div class="course-list-header">
-        <h2 id="course-list-title">课程列表</h2>
-        <label class="course-term-filter">
-          <span class="lw-field-label">按学期筛选</span>
-          <input v-model.trim="termFilter" class="text-input" placeholder="全部学期" data-testid="course-term-filter" />
-        </label>
-        <button type="button" class="text-button small" :disabled="loading" @click="load">刷新</button>
-      </div>
-      <AsyncStateView :state="courses" empty-text="还没有课程。" @retry="load">
-        <template #success="{ data }">
-          <DataTable :columns="columns" :rows="filtered(data)" aria-label="课程列表" interactive @row-click="open">
-            <template #name="{ row }">
-              <RouterLink :to="detailLink(row)" class="course-link" @click.stop>{{ row.name }}</RouterLink>
-            </template>
-            <template #term="{ row }">{{ row.term ?? '—' }}</template>
-            <template #status="{ row }">
-              <GcpStatusPill
-                :state="row.archivedAt ? 'archived' : 'active'"
-                :label="row.archivedAt ? '已归档' : '进行中'"
-                size="sm"
-                data-testid="course-status"
-              />
-            </template>
-            <template #concurrencyCap="{ row }">{{ row.concurrencyCap }}</template>
-            <template #group="{ row }">{{ groupText(row) }}</template>
-            <template #invite="{ row }">
-              <span :data-testid="`course-invite-${row.id}`">{{ row.inviteEnabled ? '已开启' : '未开启' }}</span>
-            </template>
-          </DataTable>
-        </template>
-      </AsyncStateView>
     </section>
   </div>
 </template>

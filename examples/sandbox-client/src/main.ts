@@ -12,22 +12,26 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { login, logout, accessToken, credentialSource } from './oauth.js';
-import { required, resolveSshTarget, resolveDevicesCommand, formatDeviceTable } from './commands.js';
+import { required, resolveSshTarget, resolveDevicesCommand, formatDeviceTable, isHelpRequest, buildProxyCommand, formatSshConfig, CLI_USAGE } from './commands.js';
 
 type Json = Record<string, unknown>;
 // Flags that may repeat; every other flag takes exactly one value.
 const REPEATABLE: Record<string, true> = { env: true, 'secret-env': true, input: true, 'output-path': true, interface: true, 'ssh-key-file': true };
-const input = process.argv.slice(2); const words: string[] = []; const flags = new Map<string, string>(); const lists = new Map<string, string[]>(); let argv: string[] = [];
-for (let n = 0; n < input.length; n++) {
-  const value = input[n];
-  if (value === '--') { argv = input.slice(n + 1); break; }
-  if (value.startsWith('--')) {
-    const key = value.slice(2);
-    if (key === 'wait' || key === 'start' || key === 'gpu-passthrough' || key === 'json') { flags.set(key, 'true'); continue; }
-    const next = input[++n]; if (next === undefined || next.startsWith('--')) throw new Error(`--${key} requires a value`);
-    if (REPEATABLE[key]) lists.set(key, [...(lists.get(key) ?? []), next]); else flags.set(key, next);
+const input = process.argv.slice(2);
+const wantsHelp = isHelpRequest(input);
+const words: string[] = []; const flags = new Map<string, string>(); const lists = new Map<string, string[]>(); let argv: string[] = [];
+if (!wantsHelp) {
+  for (let n = 0; n < input.length; n++) {
+    const value = input[n];
+    if (value === '--') { argv = input.slice(n + 1); break; }
+    if (value.startsWith('--')) {
+      const key = value.slice(2);
+      if (key === 'wait' || key === 'start' || key === 'gpu-passthrough' || key === 'json') { flags.set(key, 'true'); continue; }
+      const next = input[++n]; if (next === undefined || next.startsWith('--')) throw new Error(`--${key} requires a value`);
+      if (REPEATABLE[key]) lists.set(key, [...(lists.get(key) ?? []), next]); else flags.set(key, next);
+    }
+    else words.push(value);
   }
-  else words.push(value);
 }
 function duration(name: string): number | undefined { const value = flags.get(name); if (value === undefined) return undefined; const result = Number(value); if (!Number.isInteger(result) || result < 1) throw new Error(`--${name} must be a positive integer`); return result; }
 function pair(flag: string, value: string): [string, string] { const at = value.indexOf('='); if (at < 1) throw new Error(`--${flag} expects NAME=VALUE`); return [value.slice(0, at), value.slice(at + 1)]; }
@@ -132,9 +136,8 @@ function sshInvocation(passthrough: string[]): { options: string[]; command: str
   return { options, command: passthrough.slice(index) }
 }
 async function ssh(id: string): Promise<typeof streamed> {
-  // ssh runs ProxyCommand through the user's shell after %-token expansion.
-  const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-  const proxy = [process.execPath, fileURLToPath(import.meta.url), 'vm', 'tunnel', id].map(quote).join(' ').replaceAll('%', '%%');
+  // OpenSSH expands %-tokens and runs ProxyCommand via /bin/sh on POSIX or CreateProcessW on Windows.
+  const proxy = buildProxyCommand(process.execPath, fileURLToPath(import.meta.url), id);
   const host = `lw-${id}`;
   const { options, command } = sshInvocation(argv);
   return interactive('ssh', ['-o', `ProxyCommand=${proxy}`, '-o', `HostKeyAlias=${host}`, ...options, host, ...command]);
@@ -204,6 +207,12 @@ async function executionWait(sandbox: string, value: Json): Promise<Json> {
   return value;
 }
 async function main(): Promise<unknown> {
+  if (wantsHelp) { process.stdout.write(CLI_USAGE); return streamed; }
+  if (words[0] === 'ssh-config') {
+    const id = resourceId(words[1]);
+    process.stdout.write(`${formatSshConfig(id, process.execPath, fileURLToPath(import.meta.url), flags.get('user'))}\n`);
+    return streamed;
+  }
   if (words[0] === 'login') { await login(); return { loggedIn: true }; }
   if (words[0] === 'logout') { await logout(); return { loggedOut: true }; }
   if (words[0] === 'pi') return localPi();

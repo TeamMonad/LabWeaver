@@ -15,7 +15,7 @@
         @keydown.enter.prevent="selectCurrent"
         @keydown.esc="closeDropdown"
       />
-      <span v-if="!isFocused && !query" class="search-shortcut" aria-hidden="true">⌘K</span>
+      <span v-if="!isFocused && !query" class="search-shortcut" aria-hidden="true">{{ shortcutHint }}</span>
       <button
         v-if="query"
         type="button"
@@ -65,6 +65,7 @@ import { computed, ref, onMounted, onScopeDispose } from 'vue'
 import { useRouter } from 'vue-router'
 import { prefetchRoute } from '@/router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
+import { useMe } from '@/composables/useAccount'
 import { useNavigation } from '@/composables/useNavigation'
 import { useProjects } from '@/composables/useProjects'
 import { useThemeStore } from '@/stores/theme'
@@ -85,6 +86,18 @@ const isFocused = ref(false)
 const selectedIndex = ref(0)
 const inputRef = ref<HTMLInputElement | null>(null)
 const containerRef = ref<HTMLElement | null>(null)
+const { me } = useMe()
+const shortcutHint = computed(() => {
+  const platform = typeof navigator !== 'undefined' ? (navigator.platform || navigator.userAgent || '') : ''
+  return /mac|iphone|ipad|ipod/i.test(platform) ? '⌘K' : 'Ctrl+K'
+})
+const helpPath = computed(() => {
+  if (me.value.kind !== 'success') return '/help/student'
+  const roles = me.value.data.roles
+  if (roles.includes('platform_admin')) return '/help/admin'
+  if (roles.includes('teacher')) return '/help/teacher'
+  return '/help/student'
+})
 const navigation = useNavigation()
 const projects = useProjects()
 const items = computed<SearchItem[]>(() => [
@@ -112,7 +125,7 @@ const items = computed<SearchItem[]>(() => [
     title: '打开使用手册',
     category: '帮助',
     description: '查看账号、SSH、令牌与常见错误说明',
-    path: '/help/student',
+    path: helpPath.value,
     icon: 'help',
     keywords: ['help', 'docs', 'manual', '帮助', '手册'],
   },

@@ -100,9 +100,25 @@ onBeforeUnmount(() => {
   disposed = true
   clearConnectTimer()
   clearCloseTimer()
-  rfb?.disconnect()
+  const current = rfb
   rfb = null
+  if (current) {
+    try {
+      current.disconnect()
+    } catch {
+      // noVNC throws if disconnect() runs after its RFB socket already closed.
+    }
+  }
 })
+function sendCtrlAltDel() {
+  try {
+    const candidate = rfb as (RFB & { sendCtrlAltDel?: () => void }) | null
+    candidate?.sendCtrlAltDel?.()
+  } catch {
+    // Ignore when disconnected.
+  }
+}
+defineExpose({ sendCtrlAltDel })
 </script>
 <style scoped>
 .novnc-console {

@@ -1,6 +1,9 @@
 <template>
   <div class="lw-page ws-detail">
-    <RouterLink class="back" :to="{ path: '/workspaces', query: { projectId: queryProjectId } }">← 返回工作区列表</RouterLink>
+    <div class="back-links">
+      <RouterLink v-if="fromAssignmentLink" class="back" :to="fromAssignmentLink" data-testid="ws-back-to-assignment">← 返回作业工作区</RouterLink>
+      <RouterLink class="back" :to="{ path: '/workspaces', query: { projectId: queryProjectId } }">← 返回工作区列表</RouterLink>
+    </div>
     <AsyncStateView :state="workspace" @retry="load">
       <template #success="{ data }">
         <header class="detail-header">
@@ -149,6 +152,13 @@
                     >{{ row.desktop }}</span>
                   </span>
                   <RouterLink v-if="row.resource?.kind === 'vm'" class="hint" :to="vmLink(row.resource)" @click.stop>打开 VM 详情</RouterLink>
+                  <CopyButton
+                    v-if="canWrite && (row.resource?.kind === 'container' || row.resource?.kind === 'vm') && row.resource.status === 'ready'"
+                    :text="`lw ssh-config ${row.resource.resourceId}`"
+                    label="复制 SSH 配置命令"
+                    aria-label="复制生成 VS Code Remote-SSH 配置的命令"
+                    @click.stop
+                  />
                 </template>
                 <template #status="{ row }">
                   <GcpStatusPill v-if="row.resource" :state="row.resource.status" :label="resourceStateLabel(row.resource)" size="sm" />
@@ -478,6 +488,11 @@ const role = computed(() => projects.selectedProject?.effectiveRole ?? null)
 const canWrite = computed(() => canOperate(role.value) && !accountDisabled.value)
 const workspaceId = computed(() => String(route.params.workspaceId ?? ''))
 const queryProjectId = computed(() => (typeof route.query.projectId === 'string' ? route.query.projectId : projects.selectedProjectId))
+const fromAssignmentLink = computed(() => {
+  const experimentId = typeof route.query.fromExperiment === 'string' ? route.query.fromExperiment : ''
+  const assignmentId = typeof route.query.fromAssignment === 'string' ? route.query.fromAssignment : ''
+  return experimentId && assignmentId ? `/experiments/experiments/${encodeURIComponent(experimentId)}/assignments/${encodeURIComponent(assignmentId)}` : null
+})
 const activeProject = computed(() => projects.selectedProject?.id === queryProjectId.value
   && projects.selectedProjectId === queryProjectId.value ? queryProjectId.value : null)
 const workspace = ref<AsyncState<Workspace>>({ kind: 'idle' })

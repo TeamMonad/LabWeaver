@@ -240,7 +240,13 @@ async function loadOptions() {
   let failed: unknown = imageResult.error ?? groupResult.error ?? policyResult.error ?? clusterResult.error
   if (!imageResult.error) images.value = imageResult.data.items.filter((image) => image.status === 'ready')
   if (!groupResult.error) nodeGroups.value = groupResult.data.items
-  if (!policyResult.error) egressPolicies.value = policyResult.data.items
+  if (!policyResult.error) {
+    egressPolicies.value = policyResult.data.items
+    if (!form.value.egressPolicy) {
+      const preferred = egressPolicies.value.find((p) => p.name === 'public-web') ?? egressPolicies.value[0]
+      if (preferred) form.value.egressPolicy = preferred.name
+    }
+  }
   if (!clusterResult.error) clusterId.value = clusterResult.data.items[0]?.id ?? null
   try {
     const attached = await collectCursorPages((cursor) => listResources({ query: { projectId: project, kind: 'network', limit: 200, ...(cursor ? { cursor } : {}) } }))

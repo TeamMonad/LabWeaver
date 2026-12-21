@@ -2,7 +2,7 @@
   <footer class="app-footer" data-testid="app-footer">
     <span v-if="site?.footerContact" class="app-footer__contact lw-pre">{{ site.footerContact }}</span>
     <span class="app-footer__links">
-      <RouterLink to="/help/student">使用手册</RouterLink>
+      <RouterLink :to="helpPath">使用手册</RouterLink>
       <button v-if="signedIn" type="button" class="text-button small" data-testid="feedback-open" @click="openFeedback">
         <SvgIcon name="feedback" size="sm" aria-hidden="true" />
         <span>反馈与举报</span>
@@ -13,12 +13,20 @@
   </footer>
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import SvgIcon from '@/components/common/SvgIcon.vue'
 import FeedbackDialog from './FeedbackDialog.vue'
-import { useSite } from '@/composables/useAccount'
+import { useMe, useSite } from '@/composables/useAccount'
 defineProps<{ signedIn: boolean }>()
+const { me } = useMe()
+const helpPath = computed(() => {
+  if (me.value.kind !== 'success') return '/help/student'
+  const roles = me.value.data.roles
+  if (roles.includes('platform_admin')) return '/help/admin'
+  if (roles.includes('teacher')) return '/help/teacher'
+  return '/help/student'
+})
 const { site, load } = useSite()
 const feedbackOpen = ref(false)
 const sent = ref(false)

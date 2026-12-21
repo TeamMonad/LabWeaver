@@ -4,7 +4,7 @@
       <RouterLink v-if="experiment?.courseId" :to="`/experiments/experiments?courseId=${experiment.courseId}`">返回{{ course?.name ?? '课程' }}的实验</RouterLink>
       <div class="lw-actions">
         <h1 data-testid="experiment-title">{{ experiment?.title ?? '实验' }}</h1>
-        <button type="button" class="text-button" :disabled="context.kind === 'loading'" data-testid="experiment-refresh" @click="load()">刷新实验和权限</button>
+        <button type="button" class="text-button small" aria-label="刷新实验和权限" :disabled="context.kind === 'loading'" data-testid="experiment-refresh" @click="load()">刷新</button>
       </div>
       <p v-if="course?.archivedAt">本课程已归档，仅可查看历史记录。</p>
       <p v-else-if="isAssistant" data-testid="assistant-scope">{{ canReview ? '助教视图：仅显示所负责班级的学生和组员全部在这些班级内的小组。导出的成绩也只包含负责范围。' : '你尚未分配班级。教师分班后，请刷新实验和权限。' }}</p>

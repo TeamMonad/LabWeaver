@@ -7,6 +7,7 @@ export const WORKSPACE_STATUS_LABEL: Record<string, string> = {
   creating: '创建中',
   ready: '就绪',
   stopped: '已停止',
+  deleting: '删除中',
   failed: '创建失败',
   upgrade_failed: '升级失败',
   deleted: '已删除',

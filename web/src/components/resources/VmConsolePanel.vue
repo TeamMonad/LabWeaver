@@ -13,6 +13,7 @@
         {{ kind === 'vnc' ? '打开 VNC' : '打开串口' }}
       </button>
       <template v-else>
+        <button v-if="kind === 'vnc' && vncState === 'open'" type="button" class="outlined-button small" data-testid="console-ctrl-alt-del" @click="vncRef?.sendCtrlAltDel()">Ctrl+Alt+Del</button>
         <button v-if="!refusal" type="button" class="tonal-button small" :disabled="busy || !canOpen" :data-testid="`console-reconnect-${kind}`" @click="open">重新连接</button>
         <button type="button" class="outlined-button small" @click="close">断开</button>
       </template>
@@ -27,7 +28,7 @@
     <!-- A disabled account cannot sign in again: the refusal replaces every prompt to reconnect. -->
     <DiagnosticBanner v-if="refusal" :diagnostic="refusal" :data-testid="`console-account-disabled-${kind}`" />
     <DiagnosticBanner v-else-if="diagnostic" :diagnostic="diagnostic" @retry="open" />
-    <NoVncConsole v-if="kind === 'vnc' && target" :key="target.connectUrl" :target="target" @state-change="onVncState" />
+    <NoVncConsole v-if="kind === 'vnc' && target" ref="vncRef" :key="target.connectUrl" :target="target" @state-change="onVncState" />
     <XtermConsole v-if="kind === 'serial' && target" ref="serialRef" :send="session.send" />
   </section>
 </template>
@@ -54,6 +55,7 @@ const busy = ref(false)
 const diagnostic = ref<DiagnosticViewModel | null>(null)
 const vncState = ref<'idle' | 'connecting' | 'open' | 'closed' | 'error' | 'disabled'>('idle')
 const serialRef = ref<{ handleData: (data: string | ArrayBuffer) => void } | null>(null)
+const vncRef = ref<{ sendCtrlAltDel: () => void } | null>(null)
 session.onData((data) => serialRef.value?.handleData(data))
 const STATUS_LABEL: Record<string, string> = {
   idle: '未连接',
@@ -129,5 +131,14 @@ onBeforeUnmount(close)
   justify-content: space-between;
   gap: var(--space-2);
 }
-.console-status, .hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
+.console-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-label-medium);
+}
+.hint { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-body-small); }
 </style>

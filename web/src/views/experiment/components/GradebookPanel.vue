@@ -8,6 +8,9 @@
     </div>
     <p v-if="teacher && !archived && !loading && !canPublish && state.kind !== 'error'" class="lw-hint">{{ immediate ? '本实验的成绩在评测完成后立即可见，无需另行发布。' : published ? '成绩已发布。' : '暂无可发布的成绩。请先发布实验版本，等待学生提交并完成有效评测。' }}</p>
     <p v-if="staff" class="lw-hint">总分已包含人工分。评分项以本次评测实际使用的版本为准；只填写需新增或修改的分数。</p>
+    <p v-if="staff && grades.length" class="grade-summary" role="status" data-testid="gradebook-summary">
+      共 {{ grades.length }} 份作业 · 已发布 {{ publishedCount }} 份 · 待评 {{ pendingCount }} 份 · 未发布 {{ Math.max(0, grades.length - publishedCount - pendingCount) }} 份
+    </p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <DiagnosticBanner v-if="diagnostic" :diagnostic="diagnostic" :retryable="false" />
     <DiagnosticBanner v-if="evaluationError" :diagnostic="evaluationError" @retry="loadAttempts" />
@@ -69,6 +72,8 @@ onScopeDispose(() => { disposed = true })
 const attempts = shallowRef(new Map<string, Release>())
 const loading = computed(() => props.state.kind === 'loading' || props.state.kind === 'idle')
 const grades = computed(() => props.state.kind === 'success' ? props.state.data : [])
+const publishedCount = computed(() => grades.value.filter(g => g.released).length)
+const pendingCount = computed(() => grades.value.filter(g => g.pending).length)
 const published = computed(() => grades.value.length > 0 && grades.value.every(g => g.released))
 const immediate = computed(() => props.releases.length > 0 && props.releases.every(r => r.snapshot.gradeVisibility === 'immediate'))
 const canPublish = computed(() => props.teacher && !props.archived && props.releases.some(r => r.snapshot.gradeVisibility !== 'immediate')
@@ -166,5 +171,6 @@ async function exportGradebook() {
 </script>
 <style scoped>
 h2, h3 { margin-inline-end: auto; }
+.grade-summary { padding: var(--space-2) var(--space-3); border-radius: var(--md-sys-shape-small); background: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface); font: var(--md-sys-body-small); }
 .grade-row { display: grid; gap: var(--space-3); padding-block: var(--space-3); border-block-start: 1px solid var(--md-sys-color-outline-variant); }
 </style>

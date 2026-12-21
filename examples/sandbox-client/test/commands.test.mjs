@@ -2,7 +2,7 @@
 // table formatting only, no network and no process side effects.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSshTarget, resolveDevicesCommand, formatDeviceTable } from '../dist/commands.mjs';
+import { resolveSshTarget, resolveDevicesCommand, formatDeviceTable, isHelpRequest, quoteProxyArg, buildProxyCommand, formatSshConfig } from '../dist/commands.mjs';
 
 const RESOURCE = '3f2b8c1e-9d4a-4e7b-8c5d-1a2b3c4d5e6f';
 
@@ -46,4 +46,38 @@ test('formatDeviceTable handles an empty list and missing fields', () => {
   assert.equal(formatDeviceTable([]), 'No devices registered.');
   const table = formatDeviceTable([{}, null]);
   assert.match(table, /-\s+-\s+-/);
+});
+
+test('isHelpRequest detects help flags before -- only', () => {
+  assert.equal(isHelpRequest(['--help']), true);
+  assert.equal(isHelpRequest(['vm', '--help']), true);
+  assert.equal(isHelpRequest(['-h']), true);
+  assert.equal(isHelpRequest(['help']), true);
+  assert.equal(isHelpRequest(['exec', '--', 'echo', '--help']), false);
+  assert.equal(isHelpRequest(['vm', 'list']), false);
+});
+
+test('buildProxyCommand quotes cleanly for both Windows and POSIX OpenSSH', () => {
+  const win = buildProxyCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\a b\\lw.mjs', RESOURCE, 'win32');
+  assert.equal(
+    win,
+    `"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a b\\lw.mjs" "vm" "tunnel" "${RESOURCE}"`,
+  );
+  assert.doesNotMatch(win, /^'/);
+
+  const posix = buildProxyCommand('/usr/local/bin/node', "/opt/lw's/lw.mjs", RESOURCE, 'linux');
+  assert.equal(
+    posix,
+    `'/usr/local/bin/node' '/opt/lw'\\''s/lw.mjs' 'vm' 'tunnel' '${RESOURCE}'`,
+  );
+  assert.equal(quoteProxyArg('100%', 'win32'), '"100%"');
+  assert.match(buildProxyCommand('/bin/node', '/tmp/100%/lw.mjs', RESOURCE, 'linux'), /100%%/);
+});
+
+test('formatSshConfig emits reusable VS Code Remote-SSH host stanza', () => {
+  const config = formatSshConfig(RESOURCE, 'C:\\node.exe', 'C:\\lw.mjs', 'ubuntu', 'win32');
+  assert.match(config, new RegExp(`Host lw-${RESOURCE}`));
+  assert.match(config, new RegExp(`HostKeyAlias lw-${RESOURCE}`));
+  assert.match(config, /User ubuntu/);
+  assert.match(config, /ProxyCommand "C:\\node\.exe" "C:\\lw\.mjs" "vm" "tunnel"/);
 });
