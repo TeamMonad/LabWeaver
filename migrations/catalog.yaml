@@ -181,6 +181,9 @@ domains:
       - id: 7
         file: workspace/0007_perf_indexes.sql
         sha256: 0788da52b94c9fe232563b9b4fc317b661cc45b36077b5d6124be3d2ec37c61e
+      - id: 8
+        file: workspace/0008_template_delete_unreferenced.sql
+        sha256: d1167ffa8a45fd26aee016213567f5e497d84450b9e697406d70d2350202b484
   - name: experiment
     migrations:
       - id: 1
